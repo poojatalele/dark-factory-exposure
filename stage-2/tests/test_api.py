@@ -1,6 +1,8 @@
 """Fast end-to-end checks against an in-process server. Run: python -m unittest discover tests"""
 import http.client
 import json
+import os
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -63,7 +65,7 @@ class Api(unittest.TestCase):
         status, plan = self.call("POST", "/plans", {"day": 6, "slots": 3}, "ops")
         self.assertEqual(plan["plan"]["upgrades"], [])  # d1 windows 0,3; day 6 -> 6
         status, plan = self.call("POST", "/plans", {"day": 7, "slots": 3}, "ops")
-        self.assertEqual(plan["plan"]["upgrades"], [{"deployment_id": "d1", "package": "libz", "version": "1.2.0"}])
+        self.assertEqual(plan["plan"]["upgrades"], [{"deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "1.2.0"}])
         self.assertEqual(self.call("POST", "/plans", {"day": 7, "slots": 3}, "ops")[0], 409)
         summary = self.call("GET", "/summary", token="ops")[1]
         self.assertEqual(summary, {"day": 7, "open_exposures": 1, "overdue": 0, "exploited_open": 0, "risk": 225})
@@ -102,6 +104,60 @@ class Api(unittest.TestCase):
         self.assertEqual(self.call("POST", "/_test/import", dict(doc, highest_day=False))[0], 422)
         self.assertEqual(self.call("POST", "/tokens", {"team_id": "a/b", "token": "z", "day": 8}, "ops")[0], 422)
         self.assertEqual(self.call("POST", "/_test/import", doc)[0], 204)
+
+    def test_ecosystems_yanks_freezes(self):
+        post = lambda path, body, token="feed": self.call("POST", path, body, token)
+        for eco, versions in (("heron", ["1.0", "2.0", "2.0.0.post1"]), ("crane", ["1.0-1", "1.1"])):
+            for version in versions:
+                code = post("/releases", {"ecosystem": eco, "package": "libz", "version": version, "day": 0})
+                self.assertEqual(code[0], 201 if version != "2.0.0.post1" or True else 0, code)
+        self.assertEqual(post("/releases", {"ecosystem": "heron", "package": "libz", "version": "2.0.0", "day": 0})[1]["error"]["code"], "already_released")
+        self.assertEqual(post("/releases", {"ecosystem": "nope", "package": "libz", "version": "1.0.0", "day": 0})[0], 422)
+        self.assertEqual(post("/releases", {"ecosystem": None, "package": "libz", "version": "1.0.0", "day": 0})[0], 422)
+        self.assertEqual(post("/releases", {"ecosystem": "heron", "package": "libz", "version": "1.0.0.0.0.0", "day": 0})[0], 422)
+        post("/advisories", {"advisory_id": "H1", "ecosystem": "heron", "package": "libz", "ranges": [{"introduced": None, "fixed": "2.0.0"}], "severity": 50, "likelihood": 1, "day": 0})
+        scan = post("/deployments/d1/scans", {"day": 1, "packages": [{"ecosystem": "heron", "package": "libz", "version": "1.0"}, {"ecosystem": "crane", "package": "libz", "version": "1.1"}]}, "scan")
+        self.assertEqual([p["ecosystem"] for p in scan[1]["deployment"]["packages"]], ["crane", "heron"])
+        self.assertEqual(self.call("GET", "/exposures?ecosystem=crane", token="ops")[1]["exposures"], [])
+        self.assertEqual(self.call("GET", "/exposures?ecosystem=x", token="ops")[0], 422)
+        # yank the closing release: plan cannot use 2.0 but 2.0.0.post1 is the same text family
+        self.assertEqual(post("/yanks", {"ecosystem": "heron", "package": "libz", "version": "2.0.0", "day": 2})[1]["yank"]["version"], "2.0")
+        self.assertEqual(post("/yanks", {"ecosystem": "heron", "package": "libz", "version": "2.0", "day": 2})[1]["error"]["code"], "already_yanked")
+        self.assertEqual(post("/yanks", {"package": "libz", "version": "9.9.9", "day": 2})[1]["error"]["code"], "unknown_release")
+        plan = self.call("POST", "/plans", {"day": 7, "slots": 5}, "ops")[1]["plan"]
+        self.assertEqual([u["version"] for u in plan["upgrades"]], ["2.0.0.post1"])
+        self.assertEqual(post("/freezes", {"deployment_id": "d1", "from": 14, "until": 14, "day": 8}, "tt1")[0], 201)
+        self.assertEqual(post("/freezes", {"deployment_id": "d2", "from": 14, "until": 14, "day": 8}, "tt1")[0], 404)
+        self.assertEqual(post("/freezes", {"deployment_id": "d1", "from": 7, "until": 14, "day": 8}, "ops")[0], 422)
+
+    def test_stage1_import_keeps_responses(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        out = subprocess.run(["python3.12", os.path.join(here, "make_stage1_export.py"),
+                              os.path.join(here, "..", "..", "stage-1")],
+                             check=True, capture_output=True).stdout
+        doc = json.loads(out)
+        self.assertEqual(self.call("POST", "/_test/import", doc)[0], 204)
+        entry = doc["journal"][0]
+        replay = self.call("POST", entry["path"], entry["body"], "feed", key=entry["key"])
+        self.assertEqual(replay, (entry["status"], entry["response"]))   # no ecosystem field
+        self.assertEqual(self.call("GET", "/summary", token="ops")[1]["open_exposures"], 1)
+        _, again = self.call("GET", "/_test/export")
+        self.call("POST", "/_test/reset", RESET)
+        self.assertEqual(self.call("POST", "/_test/import", again)[0], 204)
+        self.assertEqual(self.call("POST", entry["path"], entry["body"], "feed", key=entry["key"]),
+                         (entry["status"], entry["response"]))
+        forged = json.loads(out)
+        forged["journal"][-1]["response"]["plan"]["upgrades"] = []
+        self.assertEqual(self.call("POST", "/_test/import", forged)[0], 422)
+        status, _ = self.call("POST", "/plans", {"day": 8, "slots": 1}, "ops")
+        self.assertEqual(status, 201)
+
+    def test_dashboard(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port)
+        conn.request("GET", "/dashboard")
+        resp = conn.getresponse()
+        resp.read()
+        self.assertEqual((resp.status, resp.getheader("Content-Type")), (200, "text/html; charset=utf-8"))
 
     def test_tokens(self):
         self.assertEqual(self.call("POST", "/tokens", {"role": "feed", "token": "f2", "day": 0}, "ops")[1], {"token": {"role": "feed", "day": 0}})

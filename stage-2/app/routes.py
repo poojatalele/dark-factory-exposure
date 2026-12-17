@@ -31,6 +31,9 @@ def _route(method, path, roles, names=(), **kwargs):
 ROUTES = [
     _route("POST", r"/tokens", ("ops",), validate=h.validate_token, apply=h.apply_token),
     _route("POST", r"/releases", ("feed",), validate=h.validate_release, apply=h.apply_release),
+    _route("POST", r"/yanks", ("feed",), validate=h.validate_yank, apply=h.apply_yank),
+    _route("POST", r"/freezes", ("team", "ops"), validate=h.validate_freeze,
+           apply=h.apply_freeze),
     _route("POST", r"/advisories", ("feed",), validate=h.validate_advisory,
            apply=h.apply_advisory),
     _route("POST", r"/advisories/%s/exploited" % ID, ("feed",), ("advisory_id",),

@@ -2,7 +2,7 @@
 import re
 
 from .errors import invalid
-from .versions import parse_version
+from .versions import ECOSYSTEMS, parse_version
 
 _PACKAGE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
@@ -51,11 +51,20 @@ def package_of(value):
     return value
 
 
-def version_of(value):
-    version = parse_version(value)
-    if version is None:
+def ecosystem_of(obj):
+    """The optional `ecosystem` of a request object; absent means plain."""
+    value = obj.get("ecosystem", "plain")
+    if not isinstance(value, str) or value not in ECOSYSTEMS:
+        raise invalid("unknown ecosystem")
+    return value
+
+
+def version_of(value, ecosystem):
+    """Sort key of a version of `ecosystem`."""
+    key = parse_version(ecosystem, value)
+    if key is None:
         raise invalid("invalid version")
-    return version
+    return key
 
 
 def criticality_of(value):
@@ -72,18 +81,20 @@ def windows_of(value):
     return list(value)
 
 
-def ranges_of(value):
+def ranges_of(value, ecosystem):
+    """Return (parsed ranges as sort keys, ranges as published)."""
     if not isinstance(value, list) or not 1 <= len(value) <= 10:
         raise invalid("ranges must hold 1 to 10 ranges")
-    parsed = []
+    parsed, published = [], []
     for item in value:
         check_fields(item, ("introduced", "fixed"))
-        low = None if item["introduced"] is None else version_of(item["introduced"])
-        high = None if item["fixed"] is None else version_of(item["fixed"])
+        low = None if item["introduced"] is None else version_of(item["introduced"], ecosystem)
+        high = None if item["fixed"] is None else version_of(item["fixed"], ecosystem)
         if low is not None and high is not None and not low < high:
             raise invalid("introduced must be older than fixed")
         parsed.append((low, high))
-    return parsed
+        published.append({"introduced": item["introduced"], "fixed": item["fixed"]})
+    return parsed, published
 
 
 def nonempty_string(value, name):

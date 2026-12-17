@@ -1,15 +1,17 @@
 """Request pipeline: authenticate, authorise, resolve ids, validate, deduplicate,
 check time, apply, journal, answer. One lock serialises everything."""
 import json
+import os
 import threading
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 
 from . import routes
 from .errors import ApiError, invalid
 from .state import State
 from .validation import check_fields, idempotency_key_of, is_int, validate_reset
 
-EXPORT_FORMAT = "exposure-stage1-export/1"
+EXPORT_FORMAT = "exposure-stage2-export/1"
+STAGE1_EXPORT_FORMAT = "exposure-stage1-export/1"
 SUCCESS = (200, 201)
 
 
@@ -54,7 +56,10 @@ def execute(state, caller, route, path, params, key, body, args, recorded=None):
 
 
 def replay(state, entry, strict):
-    """Re-run a journal entry. In strict mode any inconsistency raises ValueError."""
+    """Re-run a journal entry. In strict mode any inconsistency raises ValueError.
+    A `legacy` entry came from a stage-1 export: its stored response is kept
+    verbatim and its plan is verified, never recomputed."""
+    legacy = bool(entry.get("legacy"))
     try:
         route, params = routes.match(entry["method"], entry["path"])
         caller = entry["caller"]
@@ -66,12 +71,16 @@ def replay(state, entry, strict):
             routes.resolve_path_ids(state, caller, params)
         body = entry["body"]
         args = route.validate(body)
-        # Strict replay recomputes plans, so a forged plan cannot be imported.
-        recorded = entry["response"] if entry["status"] in SUCCESS and not strict else None
+        recorded = entry["response"] if entry["status"] in SUCCESS and (legacy or not strict) \
+            else None
         status, payload, is_new = execute(state, caller, route, entry["path"], params,
                                           entry["key"], body, args, recorded)
     except (ApiError, KeyError, TypeError) as error:
         raise ValueError("bad journal entry: %r" % (error,))
+    if legacy:
+        state.idempotency[(caller, entry["key"])] = (entry["path"], canonical(body),
+                                                     entry["status"], entry["response"])
+        payload = entry["response"]
     if strict and (not is_new or status != entry["status"] or payload != entry["response"]):
         raise ValueError("journal entry does not reproduce")
 
@@ -86,13 +95,35 @@ def _check_caller(state, route, caller):
 
 def build_state(config, entries, strict):
     state = State(config)
+    state.verify_recorded_plans = strict
     for entry in entries:
         replay(state, entry, strict)
+    state.verify_recorded_plans = False
     return state
+
+
+class RawResponse:
+    """A non-JSON response body."""
+    def __init__(self, content_type, data):
+        self.content_type = content_type
+        self.data = data
+
+
+DASHBOARD_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.html")
+DASHBOARD_STUB = b"<!doctype html><title>Exposure</title><p>Dashboard is not installed.</p>"
+
+
+def load_dashboard():
+    try:
+        with open(DASHBOARD_PATH, "rb") as handle:
+            return handle.read()
+    except OSError:
+        return DASHBOARD_STUB
 
 
 class Service:
     def __init__(self, store):
+        self.dashboard = RawResponse("text/html; charset=utf-8", load_dashboard())
         self.store = store
         self.lock = threading.Lock()
         config, entries = store.load()
@@ -110,6 +141,8 @@ class Service:
     def _handle(self, method, path, raw_query, headers, raw_body):
         if path == "/health" and method == "GET":
             return 200, {"status": "ok"}
+        if path == "/dashboard" and method == "GET":
+            return 200, self.dashboard
         if path.startswith("/_test/"):
             return self._test_endpoint(method, path, raw_body)
         route, params = routes.match(method, path)
@@ -170,22 +203,29 @@ class Service:
 
     def _import(self, doc):
         check_fields(doc, ("format", "config", "journal", "highest_day"))
-        if doc["format"] != EXPORT_FORMAT or not isinstance(doc["journal"], list):
+        if doc["format"] not in (EXPORT_FORMAT, STAGE1_EXPORT_FORMAT) \
+                or not isinstance(doc["journal"], list):
             raise invalid("not an export of this service")
         config = validate_reset(doc["config"])
+        journal = []
         for entry in doc["journal"]:
-            check_fields(entry, ("caller", "method", "path", "key", "body", "status", "response"))
+            check_fields(entry, ("caller", "method", "path", "key", "body", "status", "response"),
+                         ("legacy",))
             if (not isinstance(entry["caller"], str) or not isinstance(entry["path"], str)
                     or entry["method"] != "POST" or not is_int(entry["status"])
-                    or not isinstance(entry["body"], dict)):
+                    or not isinstance(entry["body"], dict)
+                    or not isinstance(entry.get("legacy", True), bool)):
                 raise invalid("malformed journal entry")
+            if doc["format"] == STAGE1_EXPORT_FORMAT:
+                entry = dict(entry, legacy=True)
+            journal.append(entry)
         try:
-            state = build_state(config, doc["journal"], strict=True)
+            state = build_state(config, journal, strict=True)
         except (ValueError, RecursionError) as error:
             raise invalid(str(error))
         if not is_int(doc["highest_day"]) or state.highest_day != doc["highest_day"]:
             raise invalid("highest_day does not match the journal")
         with self.lock:
-            self.store.replace(config, doc["journal"])
+            self.store.replace(config, journal)
             self.state = state
         return 204, None

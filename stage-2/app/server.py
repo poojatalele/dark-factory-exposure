@@ -3,6 +3,8 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from .service import RawResponse
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -20,10 +22,16 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length > 0 else b""
         status, payload = self.service.handle(self.command, parts.path, parts.query,
                                               self.headers, raw)
-        data = b"" if payload is None else json.dumps(payload).encode("utf-8")
+        content_type = "application/json"
+        if payload is None:
+            data = b""
+        elif isinstance(payload, RawResponse):
+            content_type, data = payload.content_type, payload.data
+        else:
+            data = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         if payload is not None:
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
