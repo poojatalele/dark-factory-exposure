@@ -81,19 +81,40 @@ def windows_of(value):
     return list(value)
 
 
+def range_of(item, ecosystem):
+    """Return (introduced key|None, fixed key|None) for one `{introduced, fixed}` object."""
+    check_fields(item, ("introduced", "fixed"))
+    low = None if item["introduced"] is None else version_of(item["introduced"], ecosystem)
+    high = None if item["fixed"] is None else version_of(item["fixed"], ecosystem)
+    if low is not None and high is not None and not low < high:
+        raise invalid("introduced must be older than fixed")
+    return low, high
+
+
 def ranges_of(value, ecosystem):
     """Return (parsed ranges as sort keys, ranges as published)."""
     if not isinstance(value, list) or not 1 <= len(value) <= 10:
         raise invalid("ranges must hold 1 to 10 ranges")
-    parsed, published = [], []
+    parsed = [range_of(item, ecosystem) for item in value]
+    published = [{"introduced": item["introduced"], "fixed": item["fixed"]} for item in value]
+    return parsed, published
+
+
+def requires_of(value, ecosystem, own_name):
+    """Return (requirements as ((ecosystem, name), low, high), as published)."""
+    if not isinstance(value, list) or len(value) > 10:
+        raise invalid("requires must be a list of at most 10 requirements")
+    parsed, published, seen = [], [], set()
     for item in value:
-        check_fields(item, ("introduced", "fixed"))
-        low = None if item["introduced"] is None else version_of(item["introduced"], ecosystem)
-        high = None if item["fixed"] is None else version_of(item["fixed"], ecosystem)
-        if low is not None and high is not None and not low < high:
-            raise invalid("introduced must be older than fixed")
-        parsed.append((low, high))
-        published.append({"introduced": item["introduced"], "fixed": item["fixed"]})
+        check_fields(item, ("package", "range"))
+        name = package_of(item["package"])
+        if name == own_name or name in seen:
+            raise invalid("a requirement must name another package, once")
+        seen.add(name)
+        low, high = range_of(item["range"], ecosystem)
+        parsed.append(((ecosystem, name), low, high))
+        published.append({"package": name, "range": {"introduced": item["range"]["introduced"],
+                                                    "fixed": item["range"]["fixed"]}})
     return parsed, published
 
 

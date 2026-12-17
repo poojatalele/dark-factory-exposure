@@ -4,8 +4,9 @@ any problem); `apply_*` run against the state and either mutate it and return
 from . import planner
 from .errors import ApiError, invalid
 from .validation import (check_fields, criticality_of, day_of, ecosystem_of, id_of, int_in,
-                         nonempty_string, package_of, ranges_of, version_of, windows_of)
-from .versions import ECOSYSTEMS, in_ranges, parse_version
+                         nonempty_string, package_of, ranges_of, requires_of, version_of,
+                         windows_of)
+from .versions import ECOSYSTEMS, in_range, in_ranges, parse_version
 
 # ---------- validators ----------
 
@@ -19,8 +20,11 @@ def _versioned(body):
 
 
 def validate_release(body):
-    check_fields(body, ("package", "version", "day"), ("ecosystem",))
-    return _versioned(body)
+    check_fields(body, ("package", "version", "day"), ("ecosystem", "requires"))
+    args = _versioned(body)
+    ecosystem, name = args["package"]
+    args["requires"] = requires_of(body.get("requires", []), ecosystem, name)
+    return args
 
 
 def validate_yank(body):
@@ -104,13 +108,21 @@ def validate_freeze(body):
 # ---------- views ----------
 
 
-def deployment_view(dep):
+def deployment_view(state, dep, as_of=None):
+    """A deployment as it is now, or as it stood at the end of day `as_of`."""
+    if as_of is None:
+        criticality, windows = dep["criticality"], dep["windows"]
+        packages, last_scan_day = dep["packages"], dep["last_scan_day"]
+    else:
+        _, criticality, windows = state.value_at(dep["settings"], as_of)
+        scan = state.value_at(dep["scans"], as_of)
+        packages, last_scan_day = (scan[1], scan[0]) if scan else ({}, None)
     return {"deployment_id": dep["deployment_id"], "team_id": dep["team_id"],
-            "criticality": dep["criticality"], "windows": list(dep["windows"]),
+            "criticality": criticality, "windows": list(windows),
             "packages": [{"ecosystem": ecosystem, "package": name,
-                          "version": dep["packages"][(ecosystem, name)][1]}
-                         for ecosystem, name in sorted(dep["packages"])],
-            "last_scan_day": dep["last_scan_day"]}
+                          "version": packages[(ecosystem, name)][1]}
+                         for ecosystem, name in sorted(packages)],
+            "last_scan_day": last_scan_day}
 
 
 def advisory_view(adv):
@@ -120,13 +132,18 @@ def advisory_view(adv):
             "exploited_day": adv["exploited_day"]}
 
 
-def exposure_view(state, dep_id, adv_id, exposure):
+def exposure_view(state, dep_id, adv_id, exposure, as_of=None):
     adv = state.advisories[adv_id]
+    if as_of is None:
+        version, via, day = exposure["version"], exposure["via"], state.highest_day
+    else:
+        version = state.value_at(exposure["versions"], as_of)[1]
+        via, day = state.value_at(exposure["vias"], as_of)[1], as_of
     return {"deployment_id": dep_id, "advisory_id": adv_id, "ecosystem": adv["ecosystem"],
-            "package": adv["package"], "version": exposure["version"],
+            "package": adv["package"], "version": version, "via": via,
             "opened_day": exposure["opened_day"], "fix_by": exposure["fix_by"],
-            "exploited": adv["exploited_day"] is not None,
-            "overdue": state.highest_day > exposure["fix_by"]}
+            "exploited": adv["exploited_day"] is not None and adv["exploited_day"] <= day,
+            "overdue": day > exposure["fix_by"]}
 
 
 # ---------- mutations ----------
@@ -136,9 +153,10 @@ def apply_release(state, caller, params, args, recorded):
     package, key = args["package"], args["key"]
     if key in state.release_text.get(package, {}):
         raise ApiError(409, "already_released", "release exists")
-    state.add_release(package, key, args["text"])
+    state.add_release(package, key, args["text"], args["requires"])
     return 201, {"release": {"ecosystem": package[0], "package": package[1],
-                             "version": args["text"], "day": args["day"]}}
+                             "version": args["text"], "day": args["day"],
+                             "requires": args["requires"][1]}}
 
 
 def apply_yank(state, caller, params, args, recorded):
@@ -178,16 +196,15 @@ def apply_scan(state, caller, params, args, recorded):
         if key not in state.release_text.get(package, {}):
             raise ApiError(409, "unknown_release", "%s %s is not released" % (package[1], text))
     state.apply_scan(params["deployment_id"], args["packages"], args["day"])
-    return 200, {"deployment": deployment_view(state.deployments[params["deployment_id"]])}
+    return 200, {"deployment": deployment_view(state, state.deployments[params["deployment_id"]])}
 
 
 def apply_change(state, caller, params, args, recorded):
     dep = state.deployments[params["deployment_id"]]
-    if "criticality" in args:
-        dep["criticality"] = args["criticality"]
-    if "windows" in args:
-        dep["windows"] = args["windows"]
-    return 200, {"deployment": deployment_view(dep)}
+    dep["criticality"] = args.get("criticality", dep["criticality"])
+    dep["windows"] = args.get("windows", dep["windows"])
+    dep["settings"].append((args["day"], dep["criticality"], list(dep["windows"])))
+    return 200, {"deployment": deployment_view(state, dep)}
 
 
 def apply_freeze(state, caller, params, args, recorded):
@@ -253,17 +270,40 @@ def _planned_upgrades(state, day, slots):
                            "exploited_day": adv["exploited_day"]}
                   for adv_id, adv in state.advisories.items()}
     releases = state.active_releases()
-    chosen = planner.choose_upgrades(day, slots, deployments, releases, advisories)
+    requires = {release: parsed for release, (parsed, _) in state.release_requires.items()}
+    chosen = planner.choose_upgrades(day, slots, deployments, releases, advisories, requires)
     _check_plan(state, slots, deployments, releases, chosen)
     return [{"deployment_id": dep_id, "ecosystem": package[0], "package": package[1],
              "version": state.release_text[package][key]}
             for dep_id, package, key in sorted(chosen, key=lambda item: (item[0], item[1]))]
 
 
+def _slots_taken(upgrades):
+    """Slots used by (deployment_id, package, key) upgrades: plain ones take their own,
+    others share one per (package, key)."""
+    return len({(package, key) if package[0] != "plain" else (dep_id, package, key)
+                for dep_id, package, key in upgrades})
+
+
+def _requirements_hold(state, packages, upgraded):
+    """After `upgraded` (package -> key) is applied to `packages` (package -> (key, text)),
+    does every requirement of an upgraded package, and every requirement on one, hold?"""
+    running = {package: key for package, (key, _) in packages.items()}
+    running.update(upgraded)
+    for package, key in running.items():
+        for required, low, high in state.requirement_list(package, key):
+            if package not in upgraded and required not in upgraded:
+                continue
+            other = running.get(required)
+            if other is None or not in_range(other, (low, high)):
+                return False
+    return True
+
+
 def _check_plan(state, slots, deployments, releases, chosen):
-    """Planner bugs must surface as errors, never as an invalid plan."""
+    """Rule 3 for a planner's result; planner bugs must surface as errors."""
     by_id = {dep["deployment_id"]: dep for dep in deployments}
-    pairs, slots_used = set(), set()
+    pairs, per_deployment = set(), {}
     for dep_id, package, key in chosen:
         dep = by_id.get(dep_id)
         if dep is None or (dep_id, package) in pairs or package not in dep["packages"]:
@@ -271,60 +311,65 @@ def _check_plan(state, slots, deployments, releases, chosen):
         pairs.add((dep_id, package))
         if key not in releases.get(package, ()) or key <= dep["packages"][package]:
             raise RuntimeError("planner returned an unreleased, yanked or non-newer version")
-        if not any(exp["package"] == package
-                   and not in_ranges(key, state.advisory_ranges[exp["advisory_id"]])
-                   for exp in dep["open"]):
-            raise RuntimeError("planner returned an upgrade that closes nothing")
-        slots_used.add((package, key) if package[0] != "plain" else (dep_id, package, key))
-    if len(slots_used) > slots:
+        per_deployment.setdefault(dep_id, {})[package] = key
+    for dep_id, upgraded in per_deployment.items():
+        if not _requirements_hold(state, state.deployments[dep_id]["packages"], upgraded):
+            raise RuntimeError("planner returned upgrades that break a requirement")
+    if _slots_taken(chosen) > slots:
         raise RuntimeError("planner exceeded slots")
 
 
 def _verify_recorded_plan(state, args, plan):
-    """A plan taken from a stage-1 export: check its shape and rules 3 and 4
-    against the state it was made in, without planning again."""
+    """A plan taken from an earlier stage's export: check its shape, rule 3 and a
+    single-upgrade version of rule 4 against the state it was made in."""
     day, slots = args["day"], args["slots"]
     if (not isinstance(plan, dict) or set(plan) != {"day", "slots", "upgrades"}
             or plan["day"] != day or plan["slots"] != slots
-            or not isinstance(plan["upgrades"], list) or len(plan["upgrades"]) > slots):
+            or not isinstance(plan["upgrades"], list)):
         raise ValueError("recorded plan has a bad shape")
-    pairs = set()
+    releases = state.active_releases()
+    chosen, per_deployment = [], {}
     for upgrade in plan["upgrades"]:
-        if not isinstance(upgrade, dict) or set(upgrade) != {"deployment_id", "package", "version"}:
+        if (not isinstance(upgrade, dict) or not {"deployment_id", "package", "version"}
+                <= set(upgrade) <= {"deployment_id", "ecosystem", "package", "version"}):
             raise ValueError("recorded upgrade has a bad shape")
         dep = state.deployments.get(upgrade["deployment_id"])
-        package = ("plain", upgrade["package"])
-        key = parse_version("plain", upgrade["version"])
-        if (dep is None or day % 7 not in dep["windows"] or package not in dep["packages"]
-                or key is None or key not in state.release_text.get(package, {})
-                or key <= dep["packages"][package][0]
-                or (dep["deployment_id"], package) in pairs
-                or not _closes_exposure(state, dep["deployment_id"], package, key)):
+        package = (upgrade.get("ecosystem", "plain"), upgrade["package"])
+        key = parse_version(package[0], upgrade["version"]) if package[0] in ECOSYSTEMS else None
+        if (dep is None or day % 7 not in dep["windows"] or state.is_frozen(dep["deployment_id"], day)
+                or package not in dep["packages"] or key is None
+                or key not in releases.get(package, ()) or key <= dep["packages"][package][0]
+                or package in per_deployment.setdefault(dep["deployment_id"], {})):
             raise ValueError("recorded plan breaks rule 3")
-        pairs.add((dep["deployment_id"], package))
-    if len(pairs) < slots and _closing_upgrade_exists(state, day, pairs):
+        per_deployment[dep["deployment_id"]][package] = key
+        chosen.append((dep["deployment_id"], package, key))
+    for dep_id, upgraded in per_deployment.items():
+        if not _requirements_hold(state, state.deployments[dep_id]["packages"], upgraded):
+            raise ValueError("recorded plan breaks a requirement")
+    if _slots_taken(chosen) > slots:
+        raise ValueError("recorded plan exceeds its slots")
+    if _closing_upgrade_exists(state, day, slots, chosen, releases):
         raise ValueError("recorded plan breaks rule 4")
 
 
-def _closes_exposure(state, dep_id, package, key):
-    return any(state.advisory_package(adv_id) == package
-               and not in_ranges(key, state.advisory_ranges[adv_id])
-               for adv_id in state.exposures.get(dep_id, ()))
-
-
-def _closing_upgrade_exists(state, day, planned_pairs):
-    releases = state.active_releases()
+def _closing_upgrade_exists(state, day, slots, chosen, releases):
+    """Is there a single further upgrade that fits the slots and closes an exposure?
+    (Exact for plans made while no release required anything.)"""
+    planned = {(dep_id, package) for dep_id, package, _ in chosen}
+    shared = {(package, key) for _, package, key in chosen if package[0] != "plain"}
+    full = _slots_taken(chosen) >= slots
     for dep_id in state.sorted_deployment_ids:
         dep = state.deployments[dep_id]
         if day % 7 not in dep["windows"] or state.is_frozen(dep_id, day):
             continue
         for adv_id in state.exposures.get(dep_id, ()):
             package = state.advisory_package(adv_id)
-            if (dep_id, package) in planned_pairs:
+            if (dep_id, package) in planned:
                 continue
             running = dep["packages"][package][0]
             for key in releases.get(package, ()):
-                if key > running and not in_ranges(key, state.advisory_ranges[adv_id]):
+                if (key > running and not in_ranges(key, state.advisory_ranges[adv_id])
+                        and (not full or (package, key) in shared)):
                     return True
     return False
 
@@ -333,7 +378,9 @@ def _closing_upgrade_exists(state, day, planned_pairs):
 
 
 def read_deployment(state, caller, params, query):
-    return 200, {"deployment": deployment_view(state.deployments[params["deployment_id"]])}
+    as_of = _query_as_of(state, query.get("as_of"))
+    return 200, {"deployment": deployment_view(state, state.deployments[params["deployment_id"]],
+                                               as_of)}
 
 
 def read_advisory(state, caller, params, query):
@@ -341,7 +388,7 @@ def read_advisory(state, caller, params, query):
 
 
 def read_summary(state, caller, params, query):
-    return 200, state.summary()
+    return 200, state.summary(_query_as_of(state, query.get("as_of")))
 
 
 def read_exposures(state, caller, params, query):
@@ -353,6 +400,7 @@ def read_exposures(state, caller, params, query):
     limit = _query_limit(query.get("limit"))
     after = _query_after(query.get("after"))
     ecosystem = _query_ecosystem(query.get("ecosystem"))
+    as_of = _query_as_of(state, query.get("as_of"))
     if dep_filter is not None:
         dep_ids = [dep_filter]
     else:
@@ -362,18 +410,19 @@ def read_exposures(state, caller, params, query):
     for dep_id in dep_ids:
         if after is not None and dep_id < after[0]:
             continue
-        for adv_id in sorted(state.exposures.get(dep_id, ())):
+        open_now = state.exposures.get(dep_id, {}) if as_of is None else state.open_at(dep_id, as_of)
+        for adv_id in sorted(open_now):
             if after is not None and (dep_id, adv_id) <= after:
                 continue
             if ecosystem is not None and state.advisories[adv_id]["ecosystem"] != ecosystem:
                 continue
-            page.append((dep_id, adv_id))
+            page.append((dep_id, adv_id, open_now[adv_id]))
             if len(page) > limit:
                 break
         if len(page) > limit:
             break
-    return 200, {"exposures": [exposure_view(state, dep_id, adv_id, state.exposures[dep_id][adv_id])
-                               for dep_id, adv_id in page[:limit]],
+    return 200, {"exposures": [exposure_view(state, dep_id, adv_id, exposure, as_of)
+                               for dep_id, adv_id, exposure in page[:limit]],
                  "has_more": len(page) > limit}
 
 
@@ -402,3 +451,16 @@ def _query_ecosystem(raw):
     if raw is not None and raw not in ECOSYSTEMS:
         raise invalid("unknown ecosystem")
     return raw
+
+
+def _query_as_of(state, raw):
+    """A day from the earliest known one to the highest accepted day; None when absent
+    or when it is the highest day (the live state is that day's state)."""
+    if raw is None:
+        return None
+    if not raw.isascii() or not raw.isdigit() or len(raw) > 18:
+        raise invalid("as_of must be a day")
+    day = int(raw)
+    if day > state.highest_day or day < state.history_floor:
+        raise invalid("as_of is outside the known history")
+    return None if day == state.highest_day else day

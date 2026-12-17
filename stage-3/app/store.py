@@ -21,7 +21,8 @@ class Store:
     def load(self):
         row = self.db.execute("SELECT v FROM meta WHERE k='config'").fetchone()
         config = json.loads(row[0]) if row else EMPTY_CONFIG
-        return config, self.entries()
+        floor = self.db.execute("SELECT v FROM meta WHERE k='history_floor'").fetchone()
+        return config, self.entries(), int(floor[0]) if floor else 0
 
     def entries(self):
         return [json.loads(row[0]) for row in
@@ -30,13 +31,15 @@ class Store:
     def append(self, entry):
         self.db.execute("INSERT INTO journal (entry) VALUES (?)", (json.dumps(entry),))
 
-    def replace(self, config, entries):
+    def replace(self, config, entries, history_floor=0):
         """Atomically replace the whole journal (reset and import)."""
         self.db.execute("BEGIN IMMEDIATE")
         try:
             self.db.execute("DELETE FROM journal")
             self.db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('config', ?)",
                             (json.dumps(config),))
+            self.db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('history_floor', ?)",
+                            (str(history_floor),))
             self.db.executemany("INSERT INTO journal (entry) VALUES (?)",
                                 [(json.dumps(entry),) for entry in entries])
             self.db.execute("COMMIT")

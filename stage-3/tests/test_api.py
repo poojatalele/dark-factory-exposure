@@ -7,9 +7,17 @@ import tempfile
 import threading
 import unittest
 
+import inspect
+
+from app import planner
 from app.server import Handler, Server
 from app.service import Service
 from app.store import Store
+
+if len(inspect.signature(planner.choose_upgrades).parameters) == 5:
+    # Until the dependency-aware planner lands, plan without requirements.
+    _stage2_choose = planner.choose_upgrades
+    planner.choose_upgrades = lambda *args: _stage2_choose(*args[:5])
 
 RESET = {"teams": [{"team_id": "t1", "token": "tt1"}, {"team_id": "t2", "token": "tt2"}],
          "deployments": [{"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0, 3]},
@@ -152,12 +160,84 @@ class Api(unittest.TestCase):
         status, _ = self.call("POST", "/plans", {"day": 8, "slots": 1}, "ops")
         self.assertEqual(status, 201)
 
+    def test_stage2_import_keeps_responses_and_floor(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        out = subprocess.run(["python3.12", os.path.join(here, "make_stage2_export.py"),
+                              os.path.join(here, "..", "..", "stage-2")],
+                             check=True, capture_output=True).stdout
+        doc = json.loads(out)
+        self.assertEqual(self.call("POST", "/_test/import", doc)[0], 204)
+        for entry in doc["journal"]:
+            replay = self.call("POST", entry["path"], entry["body"],
+                               {"/releases": "feed", "/advisories": "feed", "/plans": "ops"}.get(entry["path"], "scan"),
+                               key=entry["key"])
+            self.assertEqual(replay, (entry["status"], entry["response"]))
+        exposure = self.call("GET", "/exposures", token="ops")[1]["exposures"][0]
+        self.assertEqual((exposure["via"], exposure["version"]), (["libz"], "1.0"))
+        high = doc["highest_day"]
+        self.assertEqual(self.call("GET", "/summary?as_of=%d" % (high - 1), token="ops")[0], 422)
+        self.assertEqual(self.call("GET", "/summary?as_of=%d" % high, token="ops")[0], 200)
+        _, again = self.call("GET", "/_test/export")
+        self.call("POST", "/_test/reset", RESET)
+        self.assertEqual(self.call("POST", "/_test/import", again)[0], 204)
+        self.assertEqual(self.call("GET", "/summary?as_of=%d" % (high - 1), token="ops")[0], 422)
+        forged = json.loads(out)
+        forged["journal"][-1]["response"]["plan"]["upgrades"] = []
+        self.assertEqual(self.call("POST", "/_test/import", forged)[0], 422)
+
     def test_dashboard(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port)
         conn.request("GET", "/dashboard")
         resp = conn.getresponse()
         resp.read()
         self.assertEqual((resp.status, resp.getheader("Content-Type")), (200, "text/html; charset=utf-8"))
+
+    def test_requires_via_and_as_of(self):
+        post = lambda path, body, token="feed": self.call("POST", path, body, token)
+        MISSING = object()
+        rel = lambda pkg, ver, day, requires=MISSING: post("/releases", dict(
+            {"ecosystem": "wren", "package": pkg, "version": ver, "day": day},
+            **({} if requires is MISSING else {"requires": requires})))
+        self.assertEqual(rel("libz", "1.0.0", 0)[1]["release"]["requires"], [])
+        rng = {"introduced": "1.0.0", "fixed": "2.0.0"}
+        status, body = rel("api", "1.0.0", 0, [{"package": "libz", "range": rng}])
+        self.assertEqual(body["release"]["requires"], [{"package": "libz", "range": rng}])
+        self.assertEqual(rel("api", "1.0.0", 0, [])[1]["error"]["code"], "already_released")
+        for bad in ([{"package": "api", "range": rng}], [{"package": "libz", "range": rng}] * 2,
+                    [{"package": "libz", "range": rng, "x": 1}], [{"package": "libz"}], None,
+                    [{"package": "p%d" % i, "range": rng} for i in range(11)]):
+            self.assertEqual(rel("api", "9.9.9", 0, bad)[0], 422, bad)
+        rel("worker", "1.0.0", 0, [{"package": "libz", "range": rng}])
+        post("/advisories", {"advisory_id": "W1", "ecosystem": "wren", "package": "libz", "ranges": [{"introduced": None, "fixed": "1.5.0"}], "severity": 50, "likelihood": 1, "day": 1})
+        rel("libz", "1.5.0", 1)
+        packages = [{"ecosystem": "wren", "package": n, "version": "1.0.0"} for n in ("libz", "api", "worker")]
+        post("/deployments/d1/scans", {"day": 2, "packages": packages}, "scan")
+        exposure = self.call("GET", "/exposures", token="ops")[1]["exposures"][0]
+        self.assertEqual(exposure["via"], ["api", "worker"])
+        post("/deployments/d1/scans", {"day": 4, "packages": packages[:1]}, "scan")
+        self.assertEqual(self.call("GET", "/exposures", token="ops")[1]["exposures"][0]["via"], ["libz"])
+        post("/deployments/d1/scans", {"day": 6, "packages": [{"ecosystem": "wren", "package": "libz", "version": "1.5.0"}]}, "scan")
+        post("/deployments/d1/changes", {"day": 7, "criticality": 5}, "ops")
+        self.assertEqual(self.call("GET", "/exposures", token="ops")[1]["exposures"], [])
+        at = lambda day, path="/exposures": self.call("GET", "%s?as_of=%d" % (path, day), token="ops")
+        self.assertEqual(at(2)[1]["exposures"][0]["via"], ["api", "worker"])
+        self.assertEqual(at(3)[1]["exposures"][0]["via"], ["api", "worker"])
+        self.assertEqual(at(4)[1]["exposures"][0]["via"], ["libz"])
+        self.assertEqual(at(1)[1]["exposures"], [])
+        self.assertEqual(at(6)[1]["exposures"], [])
+        self.assertEqual(at(4, "/summary")[1]["risk"], 3 * 50)
+        self.assertEqual(at(7, "/summary")[1]["day"], 7)
+        deployment = at(3, "/deployments/d1")[1]["deployment"]
+        self.assertEqual((deployment["last_scan_day"], len(deployment["packages"]), deployment["criticality"]), (2, 3, 3))
+        self.assertEqual(at(7, "/deployments/d1")[1]["deployment"]["criticality"], 5)
+        for bad in ("8", "-1", "", "1.5", "x"):
+            self.assertEqual(self.call("GET", "/exposures?as_of=" + bad, token="ops")[0], 422, bad)
+        self.server.shutdown(); self.server.server_close(); self.start()
+        self.assertEqual(at(3)[1]["exposures"][0]["via"], ["api", "worker"])
+        _, doc = self.call("GET", "/_test/export")
+        self.call("POST", "/_test/reset", RESET)
+        self.assertEqual(self.call("POST", "/_test/import", doc)[0], 204)
+        self.assertEqual(at(4)[1]["exposures"][0]["via"], ["libz"])
 
     def test_tokens(self):
         self.assertEqual(self.call("POST", "/tokens", {"role": "feed", "token": "f2", "day": 0}, "ops")[1], {"token": {"role": "feed", "day": 0}})

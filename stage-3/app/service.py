@@ -10,8 +10,8 @@ from .errors import ApiError, invalid
 from .state import State
 from .validation import check_fields, idempotency_key_of, is_int, validate_reset
 
-EXPORT_FORMAT = "exposure-stage2-export/1"
-STAGE1_EXPORT_FORMAT = "exposure-stage1-export/1"
+EXPORT_FORMAT = "exposure-stage3-export/1"
+EARLIER_EXPORT_FORMATS = ("exposure-stage2-export/1", "exposure-stage1-export/1")
 SUCCESS = (200, 201)
 
 
@@ -93,8 +93,9 @@ def _check_caller(state, route, caller):
         raise ValueError("caller not allowed")
 
 
-def build_state(config, entries, strict):
+def build_state(config, entries, history_floor=0, *, strict):
     state = State(config)
+    state.history_floor = history_floor
     state.verify_recorded_plans = strict
     for entry in entries:
         replay(state, entry, strict)
@@ -126,8 +127,7 @@ class Service:
         self.dashboard = RawResponse("text/html; charset=utf-8", load_dashboard())
         self.store = store
         self.lock = threading.Lock()
-        config, entries = store.load()
-        self.state = build_state(config, entries, strict=False)
+        self.state = build_state(*store.load(), strict=False)
 
     def handle(self, method, path, raw_query, headers, raw_body):
         """Return (status, payload) for one request."""
@@ -188,9 +188,9 @@ class Service:
     def _test_endpoint(self, method, path, raw_body):
         if (method, path) == ("GET", "/_test/export"):
             with self.lock:
-                config, entries = self.store.load()
+                config, entries, floor = self.store.load()
                 return 200, {"format": EXPORT_FORMAT, "config": config, "journal": entries,
-                             "highest_day": self.state.highest_day}
+                             "highest_day": self.state.highest_day, "history_floor": floor}
         if (method, path) == ("POST", "/_test/reset"):
             config = validate_reset(parse_json_object(raw_body))
             with self.lock:
@@ -202,11 +202,17 @@ class Service:
         raise ApiError(404, "not_found", "no such endpoint")
 
     def _import(self, doc):
-        check_fields(doc, ("format", "config", "journal", "highest_day"))
-        if doc["format"] not in (EXPORT_FORMAT, STAGE1_EXPORT_FORMAT) \
+        current = doc.get("format") == EXPORT_FORMAT
+        check_fields(doc, ("format", "config", "journal", "highest_day"),
+                     ("history_floor",) if current else ())
+        if (not current and doc["format"] not in EARLIER_EXPORT_FORMATS) \
                 or not isinstance(doc["journal"], list):
             raise invalid("not an export of this service")
         config = validate_reset(doc["config"])
+        # An export of an earlier stage has no history before its highest day.
+        floor = doc.get("history_floor", 0) if current else doc["highest_day"]
+        if not is_int(floor) or floor < 0:
+            raise invalid("bad history_floor")
         journal = []
         for entry in doc["journal"]:
             check_fields(entry, ("caller", "method", "path", "key", "body", "status", "response"),
@@ -216,16 +222,17 @@ class Service:
                     or not isinstance(entry["body"], dict)
                     or not isinstance(entry.get("legacy", True), bool)):
                 raise invalid("malformed journal entry")
-            if doc["format"] == STAGE1_EXPORT_FORMAT:
+            if not current:
                 entry = dict(entry, legacy=True)
             journal.append(entry)
         try:
-            state = build_state(config, journal, strict=True)
+            state = build_state(config, journal, floor, strict=True)
         except (ValueError, RecursionError) as error:
             raise invalid(str(error))
-        if not is_int(doc["highest_day"]) or state.highest_day != doc["highest_day"]:
+        if not is_int(doc["highest_day"]) or state.highest_day != doc["highest_day"] \
+                or floor > state.highest_day:
             raise invalid("highest_day does not match the journal")
         with self.lock:
-            self.store.replace(config, journal)
+            self.store.replace(config, journal, floor)
             self.state = state
         return 204, None
