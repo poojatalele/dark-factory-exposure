@@ -2,7 +2,7 @@
  phase A (against a running STAGE-1 service at PORT): python3 s1_import.py record out.json
  phase B (against a running STAGE-2 service at PORT): python3 s1_import.py check out.json"""
 import sys, json, random
-from lib import *
+from lib2 import *
 
 def strip(x):
     if isinstance(x, dict): return {k: strip(v) for k, v in x.items() if k != "ecosystem"}
