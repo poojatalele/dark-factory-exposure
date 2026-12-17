@@ -615,3 +615,31 @@ def t_json_traps():
     st(rel("p", "1.0.0", 1), 201) if False else None
     st(post("/plans", OPS, {"day": 1, "slots": 1}, key="KJ"), 201)
     err(post("/plans", OPS, {"day": 1, "slots": 1.0}, key="KJ"), "validation_failed", 422)
+
+@test("14,16")
+def t_tokens_team_id_regex():
+    fresh()
+    for t in ["", "a/b", "x" * 65, "a b", 5, None]:
+        err(post("/tokens", OPS, {"team_id": t, "token": "zz", "day": 0}), "validation_failed", 422, repr(t))
+
+@test("49")
+def t_import_strictness():
+    fresh(); rel("p", "1.0.0"); adv("A", "p", [R(None, None)])
+    st(post("/plans", OPS, {"day": 7, "slots": 1}, key="K"), 201)
+    code, doc = call("GET", "/_test/export"); eq(code, 200)
+    def tryimp(d, what):
+        err(call("POST", "/_test/import", body=d), "validation_failed", 422, what)
+    for bad in [False, float(doc["highest_day"]), str(doc["highest_day"]), -1]:
+        d = json.loads(json.dumps(doc)); d["highest_day"] = bad; tryimp(d, "highest_day=%r" % (bad,))
+    eq(call("GET", "/summary", OPS)[1]["day"], 7, "nothing changed")
+    # forged recorded plan response / key length: mutate strings inside the journal blindly
+    s = json.dumps(doc)
+    for old, new in [('"slots": 1}', '"slots": 0}')]:
+        pass
+    d = json.loads(s)
+    txt = json.dumps(d["journal"])
+    ok("K" in txt, "journal mentions key")
+    d2 = json.loads(s); d2["journal"] = json.loads(txt.replace('"K"', '"' + "k" * 201 + '"'))
+    tryimp(d2, "201-char key")
+    d3 = json.loads(s); d3["journal"] = json.loads(txt.replace('"K"', '""'))
+    tryimp(d3, "empty key")
