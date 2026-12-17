@@ -66,9 +66,7 @@ def validate_token(body):
             raise invalid("role must be feed or scanner")
         args["role"] = body["role"]
     else:
-        if not isinstance(body["team_id"], str):
-            raise invalid("team_id must be a string")
-        args["team_id"] = body["team_id"]
+        args["team_id"] = id_of(body["team_id"], "team_id")
     return args
 
 

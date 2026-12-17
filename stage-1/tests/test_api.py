@@ -92,6 +92,17 @@ class Api(unittest.TestCase):
         self.assertEqual(self.call("GET", "/summary", token="ops")[1]["open_exposures"], 1)
         self.assertEqual(self.call("POST", "/_test/import", {"x": 1})[0], 422)
 
+    def test_import_rejects_forgeries(self):
+        self.seed()
+        self.call("POST", "/plans", {"day": 7, "slots": 3}, "ops")
+        _, doc = self.call("GET", "/_test/export")
+        forged = json.loads(json.dumps(doc))
+        forged["journal"][-1]["response"]["plan"]["upgrades"] = []
+        self.assertEqual(self.call("POST", "/_test/import", forged)[0], 422)
+        self.assertEqual(self.call("POST", "/_test/import", dict(doc, highest_day=False))[0], 422)
+        self.assertEqual(self.call("POST", "/tokens", {"team_id": "a/b", "token": "z", "day": 8}, "ops")[0], 422)
+        self.assertEqual(self.call("POST", "/_test/import", doc)[0], 204)
+
     def test_tokens(self):
         self.assertEqual(self.call("POST", "/tokens", {"role": "feed", "token": "f2", "day": 0}, "ops")[1], {"token": {"role": "feed", "day": 0}})
         self.assertEqual(self.call("POST", "/releases", {"package": "a", "version": "1.0.0", "day": 0}, "feed")[0], 401)

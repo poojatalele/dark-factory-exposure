@@ -58,14 +58,16 @@ def replay(state, entry, strict):
     try:
         route, params = routes.match(entry["method"], entry["path"])
         caller = entry["caller"]
-        if not route.mutating or not isinstance(entry["key"], str):
+        if not route.mutating or not isinstance(entry["key"], str) or (
+                strict and not 1 <= len(entry["key"]) <= 200):
             raise ValueError("not a mutation")
         if strict:
             _check_caller(state, route, caller)
             routes.resolve_path_ids(state, caller, params)
         body = entry["body"]
         args = route.validate(body)
-        recorded = entry["response"] if entry["status"] in SUCCESS else None
+        # Strict replay recomputes plans, so a forged plan cannot be imported.
+        recorded = entry["response"] if entry["status"] in SUCCESS and not strict else None
         status, payload, is_new = execute(state, caller, route, entry["path"], params,
                                           entry["key"], body, args, recorded)
     except (ApiError, KeyError, TypeError) as error:
@@ -181,7 +183,7 @@ class Service:
             state = build_state(config, doc["journal"], strict=True)
         except (ValueError, RecursionError) as error:
             raise invalid(str(error))
-        if state.highest_day != doc["highest_day"]:
+        if not is_int(doc["highest_day"]) or state.highest_day != doc["highest_day"]:
             raise invalid("highest_day does not match the journal")
         with self.lock:
             self.store.replace(config, doc["journal"])
