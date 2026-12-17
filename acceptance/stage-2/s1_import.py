@@ -43,6 +43,9 @@ def record(path):
     json.dump({"log": log, "gets": gets, "export": doc}, open(path, "w"))
     print("recorded", len(log), "requests;", sum(1 for l in log if l["resp"][0] == 201), "created; plans:", [l["resp"][0] for l in log if l["path"] == "/plans"])
 
+CUR = {FEED: "feed-new", "tt1": "tt1-new"}
+def cur(t): return CUR.get(t, t)
+
 def check(path):
     d = json.load(open(path)); bad = []
     st(reset([{"team_id": "zz", "token": "zzt"}], [{"deployment_id": "zzd", "team_id": "zz", "criticality": 1, "windows": [0]}], "f", "s", "o"), 204)
@@ -55,7 +58,7 @@ def check(path):
     if r[0] != 204: print("FAIL import status", r); sys.exit(1)
     # exact replays
     for l in d["log"]:
-        r = call("POST", l["path"], l["tok"], l["body"], key=l["key"])
+        r = call("POST", l["path"], cur(l["tok"]), l["body"], key=l["key"])
         if list(r) != l["resp"]:
             # the old feed/team token rotated by a recorded request may now be 401? replays are recognised per caller: caller keeps keys across token
             bad.append(("replay differs", l["path"], l["key"], l["resp"], list(r)))
@@ -92,7 +95,7 @@ def check(path):
     st(reset([{"team_id": "zz", "token": "zzt"}], [{"deployment_id": "zzd", "team_id": "zz", "criticality": 1, "windows": [0]}], "f", "s", "o"), 204)
     if call("POST", "/_test/import", body=doc2)[0] != 204: bad.append("re-import of stage-2 export failed")
     for l in d["log"]:
-        r = call("POST", l["path"], l["tok"], l["body"], key=l["key"])
+        r = call("POST", l["path"], cur(l["tok"]), l["body"], key=l["key"])
         if list(r) != l["resp"]: bad.append(("2nd-gen replay differs", l["path"], l["key"], l["resp"], list(r))); break
     print("S1->S2 IMPORT", "PASS" if not bad else "FAIL")
     for b in bad[:12]: print("  ", str(b)[:400])
