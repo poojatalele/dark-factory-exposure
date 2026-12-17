@@ -39,7 +39,7 @@ def t_package_identity_and_sorting():
     eq([(p["ecosystem"], p["package"], p["version"]) for p in r["deployment"]["packages"]],
        [("crane", "libz", "1.0"), ("heron", "libz", "1.0"), ("plain", "libz", "1.0.0"), ("wren", "aaa", "1.0.0"), ("wren", "libz", "1.0.0")])
     # advisory only hits its ecosystem
-    st(adv2("A1", "wren", "libz", [R(None, None)]), 201)
+    st(adv2("A1", "wren", "libz", [R(None, None)], day=1), 201)
     e = exps()[1]["exposures"]
     eq(len(e), 1); eq((e[0]["ecosystem"], e[0]["package"], e[0]["version"]), ("wren", "libz", "1.0.0"))
     eq(set(e[0]), {"deployment_id", "advisory_id", "ecosystem", "package", "version", "opened_day", "fix_by", "exploited", "overdue"})
@@ -64,6 +64,8 @@ def t_exposure_ecosystem_filter():
         err(exps(q=q), "validation_failed", 422, q)
 
 # ---------- versions (106-113) ----------
+import itertools
+_C = itertools.count()
 def gen(eco, rnd):
     def n(): return str(rnd.choice([0, 0, 1, 1, 2, 9, 10, 11, 100]))
     if eco == "plain": return ".".join(n() for _ in range(3))
@@ -100,11 +102,11 @@ def t_version_syntax():
     for eco in ECOS:
         for v in GOODV[eco]:
             ok(ref2.parse(eco, v) is not None, "ref bug %s %s" % (eco, v))
-            r = rel2(eco, "p%s" % abs(hash(v)) if False else "pk-" + eco, v)
+            r = rel2(eco, "pk-%s-%d" % (eco, GOODV[eco].index(v)), v)
             if r[0] != 201: raise Fail("%s %r valid but got %s %s" % (eco, v, r[0], json.dumps(r[1])[:150]))
             eq(r[1]["release"]["version"], v, "version kept as written")
         for v in BADV[eco] + ["1" * 65, "1." + "0" * 70]:
-            err(rel2(eco, "pk-" + eco, v), "validation_failed", 422, "%s %r" % (eco, v))
+            err(rel2(eco, "pk-" + eco + "-x", v), "validation_failed", 422, "%s %r" % (eco, v))
         err(rel2(eco, "pk-x", None), "validation_failed", 422); err(rel2(eco, "pk-x", 1), "validation_failed", 422)
     # 64 chars exactly
     v64 = "1.0.0-" + "a" * 58
@@ -145,9 +147,9 @@ def t_order_crane(): order_property("crane", 600)
 @test("108,109,110,111")
 def t_hand_picked_order_and_sameness():
     fresh()
-    def lt(eco, a, b): return adv2("Z%s%s%s" % (eco, a, b), eco, "p", [R(a, b)])[0] == 201
+    def lt(eco, a, b): return adv2("Z%d" % next(_C), eco, "p", [R(a, b)])[0] == 201
     def eqv(eco, a, b): return not lt(eco, a, b) and not lt(eco, b, a)
-    for eco, chain in [("wren", ["1.0.0-0", "1.0.0-1", "1.0.0-2", "1.0.0-10", "1.0.0-1.0", "1.0.0-A", "1.0.0-a", "1.0.0-a.1", "1.0.0-a-", "1.0.0-b", "1.0.0", "1.0.1-0", "1.0.1", "1.1.0", "2.0.0"]),
+    for eco, chain in [("wren", ["1.0.0-0", "1.0.0-1", "1.0.0-1.0", "1.0.0-2", "1.0.0-10", "1.0.0-A", "1.0.0-a", "1.0.0-a.1", "1.0.0-a-", "1.0.0-b", "1.0.0", "1.0.1-0", "1.0.1", "1.1.0", "2.0.0"]),
                        ("heron", ["1.0.dev0", "1.0.dev1", "1.0a0", "1.0a1", "1.0b0", "1.0rc0", "1.0rc1", "1.0", "1.0.post0", "1.0.post1", "1.0.1.dev0", "1.0.1", "1.1", "1!0.1", "2!0"]),
                        ("crane", ["1.0~~", "1.0~", "1.0~rc1", "1.0", "1.0a", "1.0b", "1.0.", "1.0+", "1.1", "1.10", "1:0.1", "2:0"])]:
         for i in range(len(chain) - 1):
@@ -170,8 +172,8 @@ def t_sameness_in_releases_scans_and_text_kept():
     st(rel2("wren", "p", "1.0.0-rc.1"), 201)
     r = st(scan2("d1", [("heron", "p", "2.0.0"), ("crane", "p", "0:1.2-3")], 1), 200)["deployment"]
     eq([(x["version"]) for x in r["packages"]], ["0:1.2-3", "2.0.0"], "scan text kept")
-    adv2("A1", "heron", "p", [R("1.0", "3.0.0.0")])
-    adv2("A2", "crane", "p", [R("1.2-3", None)])
+    adv2("A1", "heron", "p", [R("1.0", "3.0.0.0")], day=1)
+    adv2("A2", "crane", "p", [R("1.2-3", None)], day=1)
     e = {x["advisory_id"]: x for x in exps()[1]["exposures"]}
     eq(e["A1"]["version"], "2.0.0"); eq(e["A2"]["version"], "0:1.2-3")
     st(scan2("d1", [("heron", "p", "2.0"), ("crane", "p", "1.2-3")], 2), 200)
@@ -201,8 +203,8 @@ def t_exposure_range_matching_uses_ecosystem_order():
     eq(len(exps()[1]["exposures"]), 1, "rc inside [rc.1,1.0.0)")
     scan2("d1", [("wren", "p", "1.0.0+build")] if False else [("wren", "p", "1.0.0")], 2)
     eq(len(exps()[1]["exposures"]), 0, "1.0.0 not inside")
-    for v in ["1!0.1", "0.9"]: rel2("heron", "h", v)
-    st(adv2("B", "heron", "h", [R(None, "1!0")]), 201)
+    for v in ["1!0.1", "0.9"]: rel2("heron", "h", v, 2)
+    st(adv2("B", "heron", "h", [R(None, "1!0")], day=2), 201)
     scan2("d1", [("heron", "h", "0.9")], 3); eq(len(exps()[1]["exposures"]), 1)
     scan2("d1", [("heron", "h", "1!0.1")], 4); eq(len(exps()[1]["exposures"]), 0, "epoch wins")
 
@@ -275,7 +277,6 @@ def t_freeze_blocks_planning():
     st(freeze("d1", 7, 7, 2), 201); st(freeze("d2", 3, 7, 2), 201); st(freeze("d3", 8, 8, 2), 201)
     r = st(plan(7, 10), 201); eq(upg(r), [("d3", "plain", "p", "1.1.0")], "d1,d2 frozen on 7 (inclusive ends)")
     r = st(plan(8, 10), 201); eq(sorted(u[0] for u in upg(r)), ["d1", "d2"], "d3 frozen day 8, d1/d2 free")
-    r = st(plan(2, 10) if False else plan(9, 10), 201); eq(upg(r), [], "all upgraded already? scans not reported -> d1,d2,d3 still on 1.0.0")  if False else None
     # plans do not change what runs: all still exposed, a plan on day 9 upgrades everything again
     r = st(plan(9, 10), 201); eq(len(upg(r)), 3)
 
@@ -359,7 +360,7 @@ def t_plan_wire_shape_and_order():
     for i, (e, p) in enumerate([("wren", "b"), (None, "a"), ("crane", "z")]): adv2("A%d" % i, e, p, [R(None, {"b": "2.0.0", "a": "2.0.0", "z": "2"}[p])])
     for d in ["d1", "d2"]: scan2(d, [("wren", "b", "1.0.0"), (None, "a", "1.0.0"), ("crane", "z", "1")], 1)
     r = st(plan(7, 10), 201)
-    for u in r[1]["plan"]["upgrades"]: eq(set(u), {"deployment_id", "ecosystem", "package", "version"})
+    for u in r["plan"]["upgrades"]: eq(set(u), {"deployment_id", "ecosystem", "package", "version"})
     ups = upg(r); eq(ups, sorted(ups)); eq(len(ups), 6)
 
 # ---------- permissions / order ----------
@@ -413,7 +414,6 @@ def t_s2_export_import_roundtrip():
     fresh(D3)
     eq(call("POST", "/_test/import", body=doc)[0], 204)
     eq(snap(), before); eq(plan(7, 3, key="KPLAN"), pl, "replay after import")
-    err(yank("heron", "libz", "2.0", 9), "already_yanked", 409, "yank imported")
-    err(plan(14, 5) if False else yank("heron", "libz", "2.0", 9), "already_yanked", 409)
+    err(yank("heron", "libz", "2.0", 9, tok="feed-2"), "already_yanked", 409, "yank imported")
     # frozen imported
     ok(True)

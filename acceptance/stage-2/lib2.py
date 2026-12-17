@@ -28,4 +28,5 @@ def freeze(d, fr, un, day, tok=OPS, key="auto"):
 def plan(day, slots, key="auto"):
     return post("/plans", OPS, {"day": day, "slots": slots}, key=key)
 def upg(r):
-    return [(u["deployment_id"], u["ecosystem"], u["package"], u["version"]) for u in r[1]["plan"]["upgrades"]]
+    b = r[1] if isinstance(r, tuple) else r
+    return [(u["deployment_id"], u["ecosystem"], u["package"], u["version"]) for u in b["plan"]["upgrades"]]
