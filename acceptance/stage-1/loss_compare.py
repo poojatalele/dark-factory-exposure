@@ -63,7 +63,8 @@ def play(seed, nd, days, use_service, slots=3):
             # rule 4: if fewer than slots, baseline would find nothing more (baseline set size <= service size is not required; check no closable remains)
             if len(plan) < slots:
                 m2 = m  # after applying, any remaining closable exposure in window would violate rule 4
-                rest = [x for x in ref.Model.baseline_plan(m, day, 1000)]
+                used = {(d, p) for d, p, _ in plan}
+                rest = [x for x in ref.Model.baseline_plan(m, day, 1000) if (x[0], x[1]) not in used]
                 if rest: mism += 1000
         loss += m.risk(day)
     return loss, mism
