@@ -5,7 +5,7 @@ import sys, json, random
 from lib2 import *
 
 def strip(x):
-    if isinstance(x, dict): return {k: strip(v) for k, v in x.items() if k != "ecosystem"}
+    if isinstance(x, dict): return {k: strip(v) for k, v in x.items() if k not in ("ecosystem", "via", "requires")}
     if isinstance(x, list): return [strip(v) for v in x]
     return x
 

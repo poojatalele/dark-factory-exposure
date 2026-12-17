@@ -9,6 +9,7 @@ def strip(x):
     if isinstance(x, tuple): return tuple(strip(v) for v in x)
     return x
 def eq2(got, want, what=""):
+    if isinstance(got, set) and isinstance(want, set): got = got - {"via", "requires"}; want = want - {"via", "requires"}
     if strip(got) != strip(want): raise lib.Fail("%s: got %r want %r" % (what, got, want))
 test_core.eq = eq2; test_s2.eq = eq2
 bad = lib.run(test_core) + lib.run(test_s2)

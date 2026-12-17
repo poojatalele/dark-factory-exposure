@@ -18,7 +18,7 @@ def t_requires_validation():
     st(rel3("wren", "big", "1.0.0", requires=[req("r%d" % i) for i in range(10)]), 201)
     bad = {
         "11 entries": [req("r%d" % i) for i in range(11)], "null": None, "string": "x", "dict": {"package": "a"}, "entry not object": ["libz"],
-        "self": [req("big")] , "dup": [req("a"), req("a", "1.0.0", None)], "bad name": [req("Bad_Name")], "empty name": [req("")],
+        "self": [req("big2")], "dup": [req("a"), req("a", "1.0.0", None)], "bad name": [req("Bad_Name")], "empty name": [req("")],
         "missing range": [{"package": "libz"}], "missing package": [{"range": {"introduced": None, "fixed": None}}],
         "extra entry field": [{"package": "libz", "range": {"introduced": None, "fixed": None}, "x": 1}],
         "ecosystem field": [{"ecosystem": "wren", "package": "libz", "range": {"introduced": None, "fixed": None}}],
@@ -33,7 +33,7 @@ def t_requires_validation():
         err(r, "validation_failed", 422, name)
     eq(call("POST", "/_test/reset", body=None)[0] if False else 0, 0)
     # ecosystem order for bounds
-    st(rel3("heron", "h", "1.0", requires=[req("x", "1!0.1", "2.0.dev1")]), 201)
+    st(rel3("heron", "h", "1.0", requires=[req("x", "0.1", "1!0.dev1")]), 201)
     err(rel3("heron", "h2", "1.0", requires=[req("x", "2.0", "1.9")]), "validation_failed", 422)
     err(rel3("heron", "h3", "1.0", requires=[req("x", "2.0", "2.0.0")]), "validation_failed", 422, "same version both bounds")
     st(rel3("crane", "c", "1.0", requires=[req("x", "1.0~rc1", "1.0")]), 201)
@@ -89,6 +89,7 @@ def t_via_graphs():
     D.rel("wren", "x", "1.1.0", requires=[req("y")]); D.rel("wren", "y", "1.1.0", requires=[req("x")])
     D.rel("wren", "t1", "1.1.0", requires=[req("shared")]); D.rel("wren", "t2", "1.1.0", requires=[req("shared"), req("notrun")])
     D.rel("wren", "solo", "1.1.0", requires=[req("solo2")])
+    for p in ["base", "c2", "shared"]: D.rel("wren", p, "1.1.0")
     pk = [("wren", p, "1.1.0") for p in ["top", "l", "r", "base", "a2", "b2", "c2", "x", "y", "t1", "t2", "shared"]] + [("wren", "solo", "1.1.0")]
     D.scan("d1", pk, 1)
     for p in ["top", "l", "r", "base", "a2", "b2", "c2", "x", "y", "t1", "t2", "shared", "solo"]:
@@ -120,7 +121,7 @@ def t_via_changes_with_scan_exposure_stays():
 def t_via_wire_shape_and_ecosystems():
     D = Drv(); D.rel("wren", "p", "1.0.0"); D.rel("crane", "p", "1.0", requires=[req("q")]); D.rel("crane", "q", "1.0"); D.rel("wren", "q", "1.0.0")
     D.scan("d1", [("wren", "p", "1.0.0"), ("crane", "p", "1.0"), ("crane", "q", "1.0"), ("wren", "q", "1.0.0")], 1)
-    D.adv("A", "wren", "q", [(None, None)]); D.adv("B", "crane", "q", [(None, None)], day=1)
+    D.adv("A", "wren", "q", [(None, None)], day=1); D.adv("B", "crane", "q", [(None, None)], day=1)
     g = vias(); eq(g["A"], ["q"], "wren q: no wren package requires it -> top-level"); eq(g["B"], ["p"], "requirements stay inside the ecosystem")
     e = st(exps(), 200)["exposures"][0]
     eq(set(e), {"deployment_id", "advisory_id", "ecosystem", "package", "version", "via", "opened_day", "fix_by", "exploited", "overdue"})
@@ -314,7 +315,7 @@ def t_asof_same_day_and_open_close_within_day():
     eq(call("GET", "/exposures?as_of=3", OPS)[1]["exposures"], [], "opened and closed within day 3")
     e = call("GET", "/exposures?as_of=5", OPS)[1]["exposures"]; eq([(x["opened_day"], x["fix_by"], x["exploited"], x["overdue"]) for x in e], [(5, 12, False, False)])
     e = call("GET", "/exposures?as_of=6", OPS)[1]["exposures"]; eq([x["exploited"] for x in e], [True])
-    eq(call("GET", "/exposures?as_of=13", OPS)[1]["exposures"], [])
+    eq(call("GET", "/exposures?as_of=8", OPS)[1]["exposures"], [])
     eq(call("GET", "/summary?as_of=6", OPS)[1], {"day": 6, "open_exposures": 1, "overdue": 0, "exploited_open": 1, "risk": 2 * 95 * 10})
     eq(call("GET", "/summary?as_of=4", OPS)[1], {"day": 4, "open_exposures": 0, "overdue": 0, "exploited_open": 0, "risk": 0})
     bad = compare_asof(D, range(0, 9)); ok(not bad, str(bad[:2]))

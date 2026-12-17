@@ -26,7 +26,7 @@ try:
     after = {a: [call("GET", "/exposures?limit=500&as_of=%d" % a, OPS), call("GET", "/summary?as_of=%d" % a, OPS), call("GET", "/deployments/d2?as_of=%d" % a, OPS)] for a in days}
     res.append(("as_of identical after SIGKILL restart", before == after, ""))
     code, doc = call("GET", "/_test/export", timeout=30)
-    st(reset(D.deps), 204)
+    st(reset(deployments=D.deps), 204)
     r = call("POST", "/_test/import", body=doc, timeout=30); res.append(("own export import 204", r[0] == 204, str(r)))
     after2 = {a: [call("GET", "/exposures?limit=500&as_of=%d" % a, OPS), call("GET", "/summary?as_of=%d" % a, OPS), call("GET", "/deployments/d2?as_of=%d" % a, OPS)] for a in days}
     res.append(("as_of identical after export->reset->import", before == after2, ""))
