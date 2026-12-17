@@ -4,6 +4,7 @@ import random, sys, json
 from lib import *
 import ref
 
+OPEN = float(__import__('os').environ.get('OPEN', '0'))
 def scenario(seed, nd, days):
     rnd = random.Random(seed)
     pk = ["p%d" % i for i in range(8)]
@@ -13,7 +14,7 @@ def scenario(seed, nd, days):
         for j in range(6): events.setdefault(0 if j < 4 else rnd.randint(1, days), []).append(("rel", p, "1.%d.0" % j))
     for a in range(nd * 2):
         p = rnd.choice(pk); lo = rnd.randint(0, 3); hi = rnd.randint(lo + 1, 5)
-        events.setdefault(rnd.randint(0, days), []).append(("adv", "A%03d" % a, p, [(("1.%d.0" % lo) if lo else None, "1.%d.0" % hi)], rnd.choice([20, 45, 75, 95]), rnd.randint(0, days)))
+        events.setdefault(rnd.randint(0, days), []).append(("adv", "A%03d" % a, p, [(("1.%d.0" % lo) if lo else None, None if rnd.random() < OPEN else "1.%d.0" % hi)], rnd.choice([20, 45, 75, 95]), rnd.randint(0, days)))
     initial = {d["deployment_id"]: [(p, "1.0.0") for p in rnd.sample(pk, 4)] for d in deps}
     expl = {rnd.randint(1, days): "A%03d" % rnd.randint(0, nd * 2 - 1) for _ in range(nd // 2)}
     return deps, events, initial, expl
