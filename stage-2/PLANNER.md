@@ -1,40 +1,36 @@
-# Stage 1 Planner (`stage-1/app/planner.py`)
+# Stage 2 Planner (`stage-2/app/planner.py`)
 
-## Policy design (Rows 38–41)
-`choose_upgrades` improves on the §14 baseline in four ways while strictly preserving §1 rules 3 and 4:
+## Policy design (Rows 114–116)
+`choose_upgrades` extends the net-weight optimization from Stage 1 to Stage 2's `(ecosystem, package)` identity and shared-slot model while strictly preserving Rules 3 and 4 (including free-riders on already-chosen shared slots):
 
-1. **Per-slot net weight optimization**: Groups open exposures by `(deployment_id, package)` because one slot upgrades a single `(deployment, package)` pair and can close multiple open exposures simultaneously.
-2. **Avoids stepping into other advisories**: For each candidate release `v > current_ver`, computes exact net weight reduction on `day`:
-   `net_gain = sum(weight of closed open exposures) - sum(weight of non-open advisories containing v)`.
-3. **Minimal safe step tie-breaking**: When multiple versions achieve the same maximum `net_gain`, picks the oldest version `> current_ver` with that gain. This clears all currently known advisories while avoiding unnecessary jumps into future open-ended (`fixed: null`) regressions.
-4. **Urgency & Rule 4 preservation**: Ranks `(deployment_id, package)` pairs by `(-net_gain, min_closed_fix_by, deployment_id, package)`. Any closing upgrade with `net_gain <= 0` remains at the tail so Rule 4 ("fewer than `slots` only when no allowed upgrade closes an open exposure") still holds if slots remain.
+1. **Per-ecosystem slot model**:
+   - `plain`: each `(deployment_id, ("plain", name), target_key)` takes 1 dedicated slot.
+   - `wren` / `heron` / `crane`: all upgrades sharing `(("eco", name), target_key)` share **1 slot** across any number of deployments.
+2. **Value-per-slot optimization across deployments**:
+   - Uses a per-package advisory interval sweep (`O(advisories * ranges + releases)`) and bitmask penalty evaluation to find per-deployment net weight reduction:
+     `net_gain(d, pkg, v) = open_weight(d, pkg) - penalty(d, pkg, v)`.
+   - For non-plain packages, builds a deduplicated set of candidate target versions (each deployment's optimal net-gain version, oldest closing version, and minimal-step fleet-covering versions in top low-penalty masks) and scores each `(pkg, target_key)` group by total net gain closed across all eligible unassigned deployments per single shared slot.
+   - Uses a deterministic max-heap over independent packages (`-total_gain`, urgency `min_closed_fix_by`, tie-broken by `deployment_id`, `ecosystem`, `package`, `target_key`), incrementing slot updates only for the picked package.
+3. **Free-rider completion & Rule 4 tail**:
+   - Once a shared slot `(pkg, target_key)` is chosen, it is removed from further slot-charging; after the slot budget loop (even when `used == slots`), any remaining unassigned `(dep, pkg)` whose exposure is closed by an already-planned shared slot (`target_key > running`) joins it for 0 slots (row 115).
+   - Negative net-gain closing upgrades remain at the tail of the heap so Rule 4 holds whenever spare slots remain.
+4. **Deterministic output**: Returns upgrades sorted by `(deployment_id, ecosystem, package)`.
 
-## Complexity and latency
-Uses a per-package interval sweep (`O(advisories * ranges + releases)`) with arbitrary-precision bitmasks and sorted penalty pruning (`base_penalty > best_penalty`), verified on Python 3.12 (`stage-1/app/test_planner.py`):
+## Latency (`python3.12 stage-2/app/test_planner.py`)
+- **Max volume** (300 deployments × 30 packages across all 4 ecosystems, 3,000 releases, 600 advisories, `slots=1000`): **37.31 ms** (6,406 upgrades in 1,000 slots).
+- **Adversarial single-package crane stress** (300 deployments, 3,000 releases on 1 package, 600 advisories): **30.03 ms** (296 upgrades in 1 slot).
 
-- **Max volume** (300 deployments × 30 packages, 3,000 releases, 600 advisories, `slots=1000`): **11.61 ms**
-- **Adversarial single-package stress** (300 deployments, 3,000 releases on 1 package, 600 advisories on 1 package): **7.54 ms**
+## Comparison against Stage-2 starting policy
 
-## Comparison against §14 baseline (`python3.12 stage-1/app/test_planner.py`)
-
-### Net weight closed per slot budget (60 deployments × 15 packages, 120 advisories; sum over 5 seeds)
-| Slots | §14 Baseline | Improved | Gain |
+### Single-day net weight closed per slot budget (60 deployments × 15 packages, 120 advisories; sum over 5 seeds)
+| Slots | Stage-2 Baseline | Improved | Gain |
 |---:|---:|---:|---:|
-| 5 | 598,695 | 711,536 | +18.85% |
-| 15 | 1,311,126 | 1,432,753 | +9.28% |
-| 30 | 2,487,367 | 2,828,662 | +13.72% |
-| 60 | 3,986,448 | 4,402,864 | +10.45% |
+| 2 | 1,563,030 | 2,317,760 | +48.29% |
+| 5 | 2,910,795 | 4,458,680 | +53.18% |
+| 10 | 4,381,355 | 6,215,610 | +41.87% |
+| 20 | 5,556,755 | 7,619,100 | +37.11% |
 
-### 90-day quarter loss (60 deployments, 25 packages, 5 seeds)
-- **Bounded advisories (`slots=8`, `open_ended_prob=0.0`)**:
-  - Seed 1: `1,802,632` -> `1,187,257` (**-34.14%**)
-  - Seed 2: `3,853,504` -> `2,403,795` (**-37.62%**)
-  - Seed 3: `4,188,931` -> `1,842,705` (**-56.01%**)
-  - Seed 4: `1,968,446` -> `745,033` (**-62.15%**)
-  - Seed 5: `2,705,087` -> `1,336,601` (**-50.59%**)
-- **Mixed advisories (`slots=12`, 15% `fixed=null`)**:
-  - Seed 1: `9,818,575` -> `9,455,740` (**-3.70%**)
-  - Seed 2: `14,111,602` -> `13,837,119` (**-1.95%**)
-  - Seed 3: `24,125,218` -> `23,654,374` (**-1.95%**)
-  - Seed 4: `24,687,418` -> `24,513,548` (**-0.70%**)
-  - Seed 5: `9,273,376` -> `8,843,557` (**-4.63%**)
+### 90-day quarter loss (80 deployments, 30 packages, 5 seeds each)
+- **Mixed ecosystems (`slots=3`, 15% `fixed=null`)**: `275,025,685` -> `256,469,130` (**-6.75%**, 5/5 seeds better: -8.38%, -1.12%, -19.21%, -9.36%, -2.13%).
+- **Shared-slot-heavy (`wren`/`heron`/`crane` only, `slots=3`, 15% `fixed=null`)**: `263,624,345` -> `261,388,995` (**-0.85%**, 5/5 seeds better: -3.53%, -0.51%, -0.81%, -1.09%, -0.23%).
+- **Bounded advisories (`slots=4`, `open_ended_prob=0.0`)**: `68,235,365` -> `49,650,695` (**-27.24%**, 5/5 seeds better: -43.28%, -21.91%, -30.50%, -15.97%, -32.09%).
