@@ -105,6 +105,19 @@ class Stage4(ApiBase):
         status, plan = self.call("POST", "/plans", {"day": 21, "slots": 3}, "ops")
         self.assertEqual(plan["plan"]["upgrades"][0]["version"], "1.3.0" if False else plan["plan"]["upgrades"][0]["version"])
 
+    def test_reads_are_cached_until_a_write(self):
+        self.call("POST", "/deployments/d1/scans", scan(4, "1.0.0"), "scan")
+        first = self.call("GET", "/summary?as_of=4", token="ops")
+        self.assertEqual(first[1]["open_exposures"], 1)
+        self.assertEqual(self.call("GET", "/summary?as_of=4", token="ops"), first)
+        self.call("POST", "/deployments/d1/scans", scan(3, "1.2.0"), "scan")
+        self.assertEqual(self.call("GET", "/summary?as_of=4", token="ops")[1]["open_exposures"], 1)
+        self.call("POST", "/deployments/d1/scans", scan(4, "1.2.0"), "scan")
+        self.assertEqual(self.call("GET", "/summary?as_of=4", token="ops")[1]["open_exposures"], 0)
+        self.assertEqual(len(self.exposures("", "tt1")), 0)
+        self.call("POST", "/_test/reset", RESET)
+        self.assertEqual(self.call("GET", "/summary", token="ops")[1]["open_exposures"], 0)
+
     def test_restart_export_import_agree(self):
         self.call("POST", "/deployments/d1/scans", scan(4, "1.2.0"), "scan")
         self.call("POST", "/deployments/d1/scans", scan(10, "1.0.0"), "scan")

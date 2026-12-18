@@ -3,6 +3,7 @@ check time, apply, journal, answer. One lock serialises everything."""
 import json
 import os
 import threading
+from collections import OrderedDict
 from urllib.parse import parse_qs
 
 from . import routes
@@ -15,6 +16,7 @@ STAGE3_EXPORT_FORMAT = "exposure-stage3-export/1"
 EARLIER_EXPORT_FORMATS = ("exposure-stage2-export/1", "exposure-stage1-export/1")
 FLOOR_NAMES = ("history_floor", "known_floor", "scan_floor")
 SUCCESS = (200, 201)
+READ_CACHE_SIZE = 400
 
 
 def canonical(body):
@@ -172,8 +174,25 @@ class Service:
             if not route.mutating:
                 query = {name: values[-1] for name, values in
                          parse_qs(raw_query, keep_blank_values=True).items()}
-                return route.read(state, caller, params, query)
+                return self._cached_read(route, state, caller, path, params, query)
             return self._mutate(route, path, params, caller, headers, raw_body)
+
+    def _cached_read(self, route, state, caller, path, params, query):
+        """Answer a read from the state's bounded LRU of answers; every accepted write bumps
+        `state.revision`, which empties it, and a reset or import builds a new state."""
+        key = (caller, path, tuple(sorted(query.items())))
+        revision, cache = state.read_cache
+        if revision != state.revision:
+            cache = OrderedDict()
+            state.read_cache = (state.revision, cache)
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+        answer = route.read(state, caller, params, query)
+        cache[key] = answer
+        if len(cache) > READ_CACHE_SIZE:
+            cache.popitem(last=False)
+        return answer
 
     def _authenticate(self, headers):
         auth = headers.get("Authorization", "")

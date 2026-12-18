@@ -462,15 +462,7 @@ def _reader(state, query):
 
 
 def read_summary(state, caller, params, query):
-    reader = _reader(state, query)
-    revision, cache = state.summary_cache
-    if revision != state.revision:
-        cache = {}
-        state.summary_cache = (state.revision, cache)
-    key = (reader.day, reader.cut)
-    if key not in cache:
-        cache[key] = reader.summary()
-    return 200, cache[key]
+    return 200, _reader(state, query).summary()
 
 
 def read_exposures(state, caller, params, query):

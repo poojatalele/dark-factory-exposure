@@ -62,11 +62,11 @@ class State:
         self.acceptances = {}     # (deployment, advisory) -> [(from, until, seq)]
         self.late_scans = []      # [(seq, day, deployment)] scans accepted below the highest day
         self.cut_cache = (-1, {})
+        self.read_cache = (-1, None)   # (revision, LRU of read answers)
         self.plans = {}           # day -> plan
         self.idempotency = {}     # (caller, key) -> (path, canonical body, status, payload)
         self.highest_day = 0
         self.revision = 0
-        self.summary_cache = (-1, {})
         self.verify_recorded_plans = False
 
     def _grant(self, token, caller):

@@ -60,3 +60,5 @@ Every accepted mutation (and every refusal decided after the Idempotency-Key che
 - Planner hook: accepted exposures (on the plan's day) are left off the planner's `open` list, `fix_by` uses the current severity, withdrawn advisories are not passed to the planner.
 - Export format `exposure-stage4-export/1` adds `history_floor`, `known_floor`, `scan_floor` (and `seq` per entry). Stage-3, stage-2 and stage-1 documents are accepted; their journal entries are `legacy` (responses kept verbatim) and `known_floor` and `scan_floor` become the document's highest day (stage-3 keeps its own `history_floor`; stage-1/2 use the highest day).
 - Floors are applied after the journal is replayed, so replay itself is never blocked by them.
+
+- Reads are answered from a per-state LRU (400 entries) keyed by caller, path and query; any accepted write bumps `state.revision`, which empties it, and reset, import and rebuild make a new state.
