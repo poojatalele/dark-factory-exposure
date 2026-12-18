@@ -616,12 +616,36 @@
     }
   }
 
-  function showError(message) {
+  function showError(message, badgeText) {
     clearFleet();
     preopenNote.hidden = true;
     errorEl.textContent = message;
     errorEl.hidden = false;
-    statusPill.textContent = "Access denied";
+    statusPill.textContent = badgeText || "Error";
+  }
+
+  function formatError(err) {
+    const status = err && err.status;
+    const raw = err && err.message ? err.message : "";
+    if (status === 401 || status === 403) {
+      const detail = raw && raw !== "forbidden" && raw !== "unauthorized"
+        ? " (" + raw + ")"
+        : "";
+      return {
+        badge: "Access denied",
+        message: "Access denied: a valid operations token is required to view the fleet" + detail + ".",
+      };
+    }
+    if (typeof status === "number") {
+      return {
+        badge: "Service error (HTTP " + status + ")",
+        message: "Unable to load fleet data (HTTP " + status + (raw ? ": " + raw : "") + ").",
+      };
+    }
+    return {
+      badge: "Connection error",
+      message: "Unable to reach the exposure service. Check that the server is running and try again.",
+    };
   }
 
   function hideError() {
@@ -758,7 +782,7 @@
 
     if (!token) {
       hasOpened = false;
-      showError("Enter an operations token to open the dashboard.");
+      showError("Enter an operations token to open the dashboard.", "Token required");
       return;
     }
 
@@ -776,8 +800,8 @@
     } catch (err) {
       if (seq !== requestSeq) return;
       hasOpened = false;
-      const msg = err && err.message ? err.message : "Unable to load fleet with this token.";
-      showError(msg);
+      const formatted = formatError(err);
+      showError(formatted.message, formatted.badge);
     } finally {
       if (seq === requestSeq) {
         setBusy(false);
