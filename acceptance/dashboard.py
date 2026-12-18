@@ -23,11 +23,16 @@ def seed(long_names=True, exposures=True):
     reset(world([(d, "t1", 1 + i % 5, list(range(7))) for i, d in enumerate(ids)]))
     if not exposures:
         return
+    def pkg(eco):
+        return "a-very-long-package-name-" + "x" * 39 if long_names and eco == "crane" else "libz"
+
     for eco in ECOS:
-        name = "a-very-long-package-name-" + "x" * 39 if long_names and eco == "crane" else "libz"
+        name = pkg(eco)
         for v in ("1.0.0", "2.0.0"):
             ok(post("/releases", "feed-tok", {"ecosystem": eco, "package": name, "version": v,
                                               "day": 0}), 201)
+    for eco in ECOS:
+        name = pkg(eco)
         sev = {"plain": 95, "wren": 75, "heron": 45, "crane": 10}[eco]
         ok(post("/advisories", "feed-tok", {
             "advisory_id": f"ADV-{eco}", "ecosystem": eco, "package": name, "severity": sev,
@@ -173,8 +178,9 @@ def main():
             # empty state
             seed(exposures=False)
             page.fill(tid("dashboard-token"), "ops-tok")
-            page.select_option(tid("exposures-ecosystem"), "")
             page.click(tid("dashboard-open"))
+            settle(page)
+            page.select_option(tid("exposures-ecosystem"), "")
             settle(page)
             bad = compare(page, "")
             result("112,114", f"{label} empty fleet", not bad, bad[:3])
@@ -187,9 +193,9 @@ def main():
             page.click(tid("dashboard-refresh"))
             page.wait_for_timeout(500)
             page.screenshot(path=OUT / f"{label}-6-loading.png", full_page=True)
-            page.unroute_all(behavior="ignoreErrors")
             for route in held:
                 route.continue_()
+            page.unroute_all(behavior="ignoreErrors")
             settle(page)
             # network failure state
             page.route("**/summary*", lambda route: route.abort())

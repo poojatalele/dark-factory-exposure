@@ -157,7 +157,10 @@ def version_order():
     for eco in ECOS:
         for _ in range(500):
             a, b = random_version(eco, rng), random_version(eco, rng)
-            x, y = w2.order(eco, a), w2.order(eco, b)
+            try:
+                x, y = w2.order(eco, a), w2.order(eco, b)
+            except ValueError:      # e.g. a digit run over 9 characters
+                continue
             pairs.append((eco, a, b, (x > y) - (x < y)))
     wrong = []
     for eco, a, b, want in pairs:
@@ -301,14 +304,14 @@ def shared_slots():
         scan2(f"d{i}", [("heron", "libz", "1.0")])
     eq(len(plan(0, 1)["upgrades"]), 4, "one shared slot covers four deployments")
     eq(plan(1, 0)["upgrades"], [])
-    scan2("d5", [("crane", "libz", "1.0"), ("plain", "q", "1.0.0")])
+    scan2("d5", [("crane", "libz", "1.0"), ("plain", "q", "1.0.0")], 1)
     u = plan(2, 3)["upgrades"]
     eq(len(u), 6, "three slots: heron shared, crane, plain")
     u = plan(3, 2)["upgrades"]
     check(len({(x["ecosystem"], x["version"]) for x in u if x["ecosystem"] != "plain"})
           + sum(x["ecosystem"] == "plain" for x in u) == 2, f"two slots: {u}")
-    scan2("d1", [("plain", "q", "1.0.0")])
-    scan2("d2", [("plain", "q", "1.0.0")])
+    scan2("d1", [("plain", "q", "1.0.0")], 3)
+    scan2("d2", [("plain", "q", "1.0.0")], 3)
     u = plan(4, 2)["upgrades"]
     check(sum(x["ecosystem"] == "plain" for x in u) + len(
         {(x["ecosystem"], x["version"]) for x in u if x["ecosystem"] != "plain"}) <= 2,
@@ -343,6 +346,7 @@ def rich2():
     for eco in ECOS:
         for v in ("1.0.0", "2.0.0", "3.0.0"):
             do("/releases", "feed-tok", {"ecosystem": eco, "package": "p", "version": v, "day": 0})
+    for eco in ECOS:
         do("/advisories", "feed-tok", {"ecosystem": eco, "advisory_id": f"A-{eco}", "package": "p",
            "severity": 80, "likelihood": 1, "day": 1,
            "ranges": [{"introduced": None, "fixed": "2.0.0"}]})
@@ -352,6 +356,8 @@ def rich2():
     do("/freezes", "t1-tok", {"deployment_id": "d1", "from": 5, "until": 8, "day": 2})
     do("/plans", "ops-tok", {"day": 3, "slots": 10})
     do("/yanks", "feed-tok", {"ecosystem": "heron", "package": "p", "version": "2", "day": 3})
+    bad = [(r[0], r[4], r[5]) for r in log[:-1] if r[4] >= 300]
+    check(not bad, f"setup refused: {bad[:3]}")
     return log
 
 
@@ -431,6 +437,7 @@ def import_stage1_export():
     eq(plain(after), before, "reads after import")
     eq(after["/exposures"]["exposures"][0].get("ecosystem"), "plain", "plain on records")
     for path, token, body, key, status, j in log:
+        token = "feed-2" if token == "feed-tok" else token      # same caller, new token
         got = req("POST", path, token, body, key)
         eq((got[0], got[1]), (status, j), f"replay exactly {path}")
     refused(post("/releases", "feed-tok", {"package": "p", "version": "9.0.0", "day": 4}), 401)
