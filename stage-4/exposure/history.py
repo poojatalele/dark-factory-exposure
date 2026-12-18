@@ -25,6 +25,9 @@ class Timeline:
         self.scans = []     # by moment
         self.profiles = []  # {"day", "criticality", "windows"}, by day
         self.open = {}      # advisory_id -> span holding now
+        self.open_days = {}  # advisory_id -> opened_day of those, ready to copy
+        # The latest opened_day and known_from any open span has had.
+        self._newest_opened = self._newest_known = 0
         self._closed = []   # ended spans, by end day
         self._replaced = []
 
@@ -42,11 +45,15 @@ class Timeline:
             self._replaced.append(span)
         elif span[END] is None:
             self.open[span[ADVISORY]] = span
+            self.open_days[span[ADVISORY]] = span[OPENED]
+            self._newest_opened = max(self._newest_opened, span[OPENED])
+            self._newest_known = max(self._newest_known, span[KNOWN_FROM])
         else:
             insort(self._closed, span, key=lambda s: s[END])
 
     def close(self, advisory_id: str, day: int) -> list:
         span = self.open.pop(advisory_id)
+        del self.open_days[advisory_id]
         span[END] = day
         self.add_span(span)
         return span
@@ -62,6 +69,7 @@ class Timeline:
         """Keep the span only for reads of what was known before day `known`."""
         if span[END] is None:
             del self.open[span[ADVISORY]]
+            del self.open_days[span[ADVISORY]]
         else:
             self._closed.remove(span)
         span[KNOWN_TO] = known
@@ -88,13 +96,21 @@ class Timeline:
 
     def open_at(self, day: int, known=None) -> dict:
         """{advisory_id: opened_day} at the end of `day`, as known then or now."""
-        spans = [*self.open.values(), *self._closed_after(day)]
+        # A summary reads hundreds of thousands of these, so when every open
+        # span is old enough they are copied without looking at each.
+        if self._newest_opened <= day and (known is None or self._newest_known <= known):
+            opened, spans = dict(self.open_days), self._closed_after(day)
+        else:
+            opened, spans = {}, [*self.open.values(), *self._closed_after(day)]
         if known is not None:
             spans = [s for s in spans if s[KNOWN_FROM] <= known]
             spans += [s for s in self._replaced
                       if s[KNOWN_FROM] <= known < s[KNOWN_TO]
                       and (s[END] is None or s[END] > day)]
-        return {s[ADVISORY]: s[OPENED] for s in spans if s[OPENED] <= day}
+        for span in spans:
+            if span[OPENED] <= day:
+                opened[span[ADVISORY]] = span[OPENED]
+        return opened
 
 
 def runs(moments, holds, opened) -> list:

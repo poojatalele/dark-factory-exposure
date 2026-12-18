@@ -6,7 +6,9 @@ hands those records to storage. Stored responses are not kept in memory.
 Reads take `as_of` (None for now) and `known` (None for everything accepted).
 """
 import json
+import operator
 from bisect import bisect_left
+from itertools import compress
 
 from . import planning, reach
 from .advisories import RANGES, SEVERITY, covers, event_at
@@ -467,44 +469,53 @@ class State:
         return self._summaries[as_of, known]
 
     def _open_on(self, deployment_id: str, as_of, known):
-        """Criticality and (advisory_id, opened_day) of the exposures then.
+        """Criticality and {advisory_id: opened_day} of the exposures then.
 
         A summary needs no more, and building whole pictures for it is slow.
         """
-        timeline = self._timelines[deployment_id]
         if as_of is None:
             return (self.deployments[deployment_id]["criticality"],
-                    ((a, span[OPENED]) for a, span in timeline.open.items()))
-        return (timeline.profile_at(as_of)["criticality"],
-                timeline.open_at(as_of, known).items())
+                    self.open_exposures(deployment_id))
+        timeline = self._timelines[deployment_id]
+        return timeline.profile_at(as_of)["criticality"], timeline.open_at(as_of, known)
 
     def _summarise(self, as_of, known) -> dict:
+        """Counts and risk over every open exposure.
+
+        There can be hundreds of thousands, so each deployment is added up with
+        `map` over tables of what each advisory contributes.
+        """
         day = self.highest_day if as_of is None else as_of
-        # What an advisory contributes is the same on every deployment.
-        advisories = {}
-        # Few exposures are accepted; look those up once, not every exposure.
-        accepted = {tuple(key.split("/")) for key in self.acceptances
-                    if self.accepted_until(*key.split("/"), day) is not None}
+        weight, overdue_before, is_exploited = {}, {}, {}
+        for advisory_id, revisions in self.revisions.items():
+            event = event_at(revisions["events"], day)
+            if event is None or event[RANGES] is None:
+                continue  # not published or withdrawn by then: it exposes nothing
+            flag = self._exploited(advisory_id, day, known)
+            is_exploited[advisory_id] = flag
+            weight[advisory_id] = event[SEVERITY] * (_EXPLOITED_FACTOR if flag else 1)
+            overdue_before[advisory_id] = day - fix_days(event[SEVERITY])  # opened earlier
         total = overdue = exploited = risk = 0
         for deployment_id in self.deployment_ids:
-            criticality, open_then = self._open_on(deployment_id, as_of, known)
-            for advisory_id, opened in open_then:
-                if advisory_id not in advisories:
-                    severity = self._severity(advisory_id, as_of)
-                    advisories[advisory_id] = (
-                        severity, fix_days(severity), self._exploited(advisory_id, day, known))
-                severity, allowed, is_exploited = advisories[advisory_id]
-                total += 1
-                weight = criticality * severity
-                if is_exploited:
-                    exploited += 1
-                    weight *= _EXPLOITED_FACTOR
-                if (deployment_id, advisory_id) in accepted:
-                    continue
-                if day > opened + allowed:
-                    overdue += 1
-                    weight *= _OVERDUE_FACTOR
-                risk += weight
+            criticality, opened = self._open_on(deployment_id, as_of, known)
+            late = list(map(operator.lt, opened.values(),
+                            map(overdue_before.__getitem__, opened)))
+            weights = list(map(weight.__getitem__, opened))
+            total += len(opened)
+            overdue += sum(late)
+            exploited += sum(map(is_exploited.__getitem__, opened))
+            risk += criticality * (
+                sum(weights) + (_OVERDUE_FACTOR - 1) * sum(compress(weights, late)))
+        # Few exposures are accepted: take those back out.
+        for key in self.acceptances:
+            deployment_id, _, advisory_id = key.partition("/")
+            if self.accepted_until(deployment_id, advisory_id, day) is None:
+                continue
+            criticality, opened = self._open_on(deployment_id, as_of, known)
+            if advisory_id in opened:
+                late = opened[advisory_id] < overdue_before[advisory_id]
+                overdue -= late
+                risk -= criticality * weight[advisory_id] * (_OVERDUE_FACTOR if late else 1)
         return {"day": day, "open_exposures": total, "overdue": overdue,
                 "exploited_open": exploited, "risk": risk}
 
@@ -521,8 +532,8 @@ class State:
         return self._snapshot, planning.on_day(self, self._snapshot, day)
 
     def open_exposures(self, deployment_id: str) -> dict:
-        """{advisory_id: opened_day} of what holds now."""
-        return {a: span[OPENED] for a, span in self._timelines[deployment_id].open.items()}
+        """{advisory_id: opened_day} of what holds now; not to be changed."""
+        return self._timelines[deployment_id].open_days
 
     def accepted_until(self, deployment_id: str, advisory_id: str, day: int):
         spans = self.acceptances.get(f"{deployment_id}/{advisory_id}", ())
