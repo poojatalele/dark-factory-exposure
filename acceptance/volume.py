@@ -13,8 +13,9 @@ TIMES = defaultdict(list)
 STATUS_BAD = []
 
 
-S2 = os.environ.get("STAGE") in ("2", "3")
-S3 = os.environ.get("STAGE") == "3"
+S2 = os.environ.get("STAGE") in ("2", "3", "4")
+S3 = os.environ.get("STAGE") in ("3", "4")
+S4 = os.environ.get("STAGE") == "4"
 ECOS = ["plain", "wren", "heron", "crane"]
 
 
@@ -123,6 +124,24 @@ def main():
         if S3:      # history to read back
             list(map(lambda d: call("scan", "POST", f"/deployments/d{d:03}/scans", "s",
                                     scan_body(day)), rng.sample(range(300), 10)))
+        if S4:      # late scans, revisions and acceptances
+            if day > 14:
+                for d in rng.sample(range(300), 3):
+                    call("late scan", "POST", f"/deployments/d{d:03}/scans", "s",
+                         scan_body(day - rng.randint(1, 14)))
+            if day % 3 == 0:
+                aid = f"A{(day * 7) % 600:04}"
+                call("amend", "POST", f"/advisories/{aid}/amendments", "f",
+                     {"day": day, "severity": rng.randrange(101)})
+            if day % 15 == 0:
+                call("withdraw", "POST", f"/advisories/A{599 - day // 15:04}/withdrawal", "f",
+                     {"day": day})
+            _, raw_rows = call("exposures 100", "GET",
+                               f"/exposures?limit=5&after=d{rng.randrange(300):03}/A0000", "o")
+            for row in json.loads(raw_rows)["exposures"][:2]:
+                call("accept", "POST", "/acceptances", "o", {
+                    "deployment_id": row["deployment_id"], "advisory_id": row["advisory_id"],
+                    "until": day + 30, "day": day})
         plan, _ = call("plan 1000" if day % 2 else "plan 36", "POST", "/plans", "o",
                        {"day": day, "slots": 1000 if day % 2 else 36})
         if day % 3 == 0:
@@ -184,6 +203,17 @@ def main():
             list(pool.map(lambda n: call(kind, "POST", "/plans", "o",
                                          {"day": 300 + n, "slots": 36}, expect=(201, 409)),
                           range(50)))
+    if S4:
+        for as_of, known in ((0, 0), (1, 30), (30, 90), (90, 90), (90, 179), (150, 181),
+                             (179, 181)) * 3:
+            call("known exposures", "GET", f"/exposures?limit=500&as_of={as_of}&known={known}", "o")
+            call("known summary", "GET", f"/summary?as_of={as_of}&known={known}", "o")
+            call("known team", "GET", f"/exposures?limit=500&as_of={as_of}&known={known}", "tok19")
+        with ThreadPoolExecutor(50) as pool:
+            list(pool.map(lambda n: call("c50/known mixed", "GET",
+                                         f"/summary?as_of={n * 2}&known={n * 3}" if n % 2 else
+                                         f"/exposures?limit=500&as_of={n * 3}&known={n * 3 + 7}",
+                                         "o"), range(50)))
     if S3:
         with ThreadPoolExecutor(50) as pool:
             list(pool.map(lambda n: call("c50/as_of mixed", "GET",

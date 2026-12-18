@@ -45,6 +45,9 @@ def seed(long_names=True, exposures=True):
     ok(post("/advisories/ADV-wren/exploited", "feed-tok", {"day": 3}), 200)
     # move the day past fix_by of the severity-95 advisory so rows are overdue
     ok(post("/releases", "feed-tok", {"package": "other", "version": "1.0.0", "day": 12}), 201)
+    if os.environ.get("STAGE") == "4":
+        ok(post("/acceptances", "ops-tok", {"deployment_id": "d00", "advisory_id": "ADV-plain",
+                                            "until": 40, "day": 12}), 201)
 
 
 def tid(name):
@@ -150,6 +153,11 @@ def main():
             bad = compare(page, "")
             result("112,114,115", f"{label} data matches API (all)", not bad, bad[:4])
             page.screenshot(path=OUT / f"{label}-3-open.png", full_page=True)
+            if os.environ.get("STAGE") == "4":
+                marked = page.eval_on_selector(tid("exposures"), """c => [...c.children].filter(
+                    r => /accept/i.test(r.innerText)).map(r => r.dataset.testid)""")
+                result(186, f"{label} accepted row is marked, others not",
+                       marked == ["exposure-d00/ADV-plain"], marked[:5])
             page.screenshot(path=OUT / f"{label}-3-open-fold.png")
             overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
             result(117, f"{label} no horizontal page overflow", overflow <= 1, f"{overflow}px")
