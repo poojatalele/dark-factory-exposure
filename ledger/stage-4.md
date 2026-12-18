@@ -50,3 +50,17 @@ Rows of stages 1-3 (1-73, 80-119, 130-150) stay in force, except where a row bel
 - Base revision 82e383c. Reviewer's changes to stage-4/: none, committed or uncommitted (ledger/salvage-s4-planner.patch is empty). Builder starts from the last committed revision.
 - Why: no commit or message on the item since stage 4 opened (22:40), and none within 10 minutes of the reminder at 23:04.
 - Review and acceptance of the builder's planner change: lead (code) and verifier (tests).
+
+## Close
+- Final revision: b2a5330f0dfc4cd1e074d044cd34e74236ecdb59. Verifier verdict ACCEPT (commit 8c5d575):
+  acceptance/reports/s4/b2a5330/verdict.md. All MUST rows pass; row 186 (SHOULD) passes.
+- Isolated check, --stage 4: stages 1-4 pass, claimed stage 4 (../checks/r2-s4-3).
+- Reassignment outcome: substitute builder, commits b8d9175 (row 178), 1f41fcf and b2a5330
+  (row 184), 1a39ca0 (row 186). Accepted by lead code review and by the verifier.
+- The reviewer's code review of the builder's service did not arrive; the lead did it (ACCEPT).
+
+## Follow-ups (not blocking)
+- Concurrent plan requests can be served by the second, simpler planner in burst.py (from stage 1).
+- The dependency-set search stops after 1000 branches (from stage 3).
+- Even max volume, 50 known reads: max 0.655 s against a 0.7 s target (limit 1 s).
+- Latency of an as_of summary with many thousands of acceptances was not measured.
