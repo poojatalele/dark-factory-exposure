@@ -5,10 +5,11 @@ raises before changing anything, or changes the state and returns (status, body)
 """
 from functools import partial
 
-from .burst import burst_plan
+from .burst import BurstPlanner
 from .errors import conflict, not_found
-from .planner import plan as choose_upgrades
 from .state import package_id
+
+_planner = BurstPlanner()
 
 
 def release(state, body, _ids):
@@ -81,7 +82,7 @@ def give_token(state, body, _ids):
     return 200, {"token": {**holder, "day": body["day"]}}
 
 
-def make_plan(state, body, _ids, choose=choose_upgrades):
+def make_plan(state, body, _ids, choose=_planner.full_plan):
     day, slots = body["day"], body["slots"]
     if str(day) in state.plans:
         raise conflict("already_planned")
@@ -93,4 +94,4 @@ def make_plan(state, body, _ids, choose=choose_upgrades):
     return 201, {"plan": {"day": day, "slots": slots, "upgrades": upgrades}}
 
 
-make_burst_plan = partial(make_plan, choose=burst_plan)
+make_burst_plan = partial(make_plan, choose=_planner.quick_plan)
