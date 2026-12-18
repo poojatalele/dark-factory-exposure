@@ -1,15 +1,15 @@
-# Exposure — stage 3
+# Exposure — stage 4
 
 Python 3.12, standard library only. State is a SQLite journal (WAL, `synchronous=FULL`) in `$DATA_DIR` (default `/data`).
 
 ## Build and start
 
 ```
-docker build -t exposure-s3 stage-3
-docker run --rm -e PORT=8080 -p 8080:8080 -v exposure-data:/data exposure-s3
+docker build -t exposure-s4 stage-4
+docker run --rm -e PORT=8080 -p 8080:8080 -v exposure-data:/data exposure-s4
 ```
 
-`GET /health` answers once the journal is replayed. Local tests: `cd stage-3 && python3.12 -m unittest discover tests`.
+`GET /health` answers once the journal is replayed. Local tests: `cd stage-4 && python3.12 -m unittest discover tests`.
 
 ## Design
 
@@ -47,3 +47,16 @@ Every accepted mutation (and every refusal decided after the Idempotency-Key che
 - `requires` handed to the planner is `{(package, key): [(package, low, high)]}` for every release, yanked ones included (low inclusive, high exclusive; `None` = unbounded).
 - Planner v3 (`app/planner.py`, notes in `PLANNER.md`) was finished by the builder from the reviewer's unfinished draft (the draft is kept outside the repo); it implements the stage-3 starting policy only, with no loss tuning beyond it.
 - "Walk" in the starting policy is one full pass over the ranked list; passes repeat while one adds something.
+
+## Stage 4 decisions
+
+- Model: an accepted request (200/201) gets a persisted `seq` (its index among accepted journal entries; shown in the journal as `seq`) and requests are ordered by (day, seq). Exposures are intervals with moments `(day, seq)`; a scan dated on or above the highest day extends the timeline incrementally, an earlier (late) scan re-derives that deployment's whole timeline from its scans and the advisories' event lists (`State.derive`). Advisory publication, amendment and withdrawal are always the latest events, so they apply incrementally.
+- `fix_by` is not stored: it is `opened_day` plus the offset for the advisory's severity on the read day. Flags (`exploited_day = since`) are attribute-level and remembered with the seq they were accepted at.
+- Scans may be dated up to 14 days below the highest day (`Route.late_window`); otherwise 409 `stale_time` at the usual step. Equal-day scans: the later accepted wins.
+- `known`: the cut is the first accepted request dated after `known` (`State.cut_for`, a prefix-maximum bisect). Only late scans accepted from the cut on, dated on or before the read day, change a deployment's answer, so only those deployments are re-derived (cached per revision). A flag accepted from the cut on is not known; acceptances and amendments after the cut are dated after the read day anyway.
+- `known` equal to the highest day (and as_of equal to the highest day) is the live answer. Check order on reads: deployment 404, limit/after/ecosystem, as_of, known. `known` without `as_of`, below `as_of` or `known_floor`, or above the highest day is 422.
+- Amendment validation needs the advisory's ecosystem, so validators of such routes receive `(body, state, params)` (`Route.context`). An amendment that does not change anything is accepted. Amend, withdraw and flag of a withdrawn advisory are 409 `withdrawn` (flag order: withdrawn, already_exploited, before_publication).
+- Acceptances: `until` is any integer >= `day`; unknown or foreign deployment 404 after key replay and `stale_time`; open-exposure check uses the live exposures. `accepted_until` is the highest covering `until` at the read day; accepted exposures are not overdue and weigh 0.
+- Planner hook: accepted exposures (on the plan's day) are left off the planner's `open` list, `fix_by` uses the current severity, withdrawn advisories are not passed to the planner.
+- Export format `exposure-stage4-export/1` adds `history_floor`, `known_floor`, `scan_floor` (and `seq` per entry). Stage-3, stage-2 and stage-1 documents are accepted; their journal entries are `legacy` (responses kept verbatim) and `known_floor` and `scan_floor` become the document's highest day (stage-3 keeps its own `history_floor`; stage-1/2 use the highest day).
+- Floors are applied after the journal is replayed, so replay itself is never blocked by them.
