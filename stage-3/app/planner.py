@@ -1,548 +1,241 @@
-from __future__ import annotations
+"""Dependency-aware planner (interface v3). Pure, no I/O.
 
-import heapq
-from bisect import bisect_left, bisect_right
-from typing import Any, Optional
+  choose_upgrades(day, slots, deployments, releases, advisories, requires)
+      -> [(deployment_id, (ecosystem, package), target key)]
 
-from .versions import in_ranges
+Packages are (ecosystem, name) pairs, versions are comparable sort keys, and
+`requires` maps (package, key) to [(required package, low or None, high or None)]
+with low inclusive and high exclusive.
 
-PkgKey = tuple[str, str]
-Key = Any
-Range = tuple[Optional[Key], Optional[Key]]
+The policy is the stage-3 starting policy: walk the open exposures by weight and
+add an upgrade to the oldest version that closes the exposure and that rule 3
+allows; walk again while a walk adds something; when a walk adds nothing, take the
+first exposure that a set of one deployment's upgrades would close and add the
+smallest such set. A set is found by a complete search that is driven by
+violated requirements, so the plan stops early only when no such set fits.
+"""
+from bisect import bisect_right, insort
 
+from .versions import in_range, in_ranges
 
-def _merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    if len(intervals) <= 1:
-        return intervals
-    intervals.sort()
-    merged: list[tuple[int, int]] = [intervals[0]]
-    for start, end in intervals[1:]:
-        prev_start, prev_end = merged[-1]
-        if start <= prev_end:
-            if end > prev_end:
-                merged[-1] = (prev_start, end)
-        else:
-            merged.append((start, end))
-    return merged
+PkgKey = tuple          # (ecosystem, package)
+Key = tuple             # version sort key
+Req = tuple             # (required package, low or None, high or None)
 
-
-def _build_pkg_mask_table(
-    day: int,
-    pkg_rels: list[Key],
-    pkg_advs: list[tuple[str, dict]],
-) -> tuple[
-    dict[str, tuple[int, int]],
-    list[tuple[int, list[Key], int]],
-    dict[Key, tuple[int, int]],
-]:
-    """Sweep advisory ranges over `pkg_rels` once in O(advs * ranges + rels).
-
-    Returns:
-      adv_index: {adv_id: (bit_idx, unit_w)}
-      masks_sorted: [(T_val, vers_asc, mask)] sorted by (T_val, vers_asc[0])
-      rel_info: {key: (mask, t_val)}
-    """
-    num_rels = len(pkg_rels)
-    diff = [0] * (num_rels + 1)
-    adv_index: dict[str, tuple[int, int]] = {}
-    adv_unit_w: list[int] = [0] * len(pkg_advs)
-
-    for i, (adv_id, adv) in enumerate(pkg_advs):
-        exploited_day = adv["exploited_day"]
-        exp_mult = 10 if (exploited_day is not None and exploited_day <= day) else 1
-        unit_w = adv["severity"] * exp_mult
-        adv_unit_w[i] = unit_w
-        adv_index[adv_id] = (i, unit_w)
-
-        intervals: list[tuple[int, int]] = []
-        for intro, fixed in adv["ranges"]:
-            left = 0 if intro is None else bisect_left(pkg_rels, intro)
-            right = num_rels if fixed is None else bisect_left(pkg_rels, fixed)
-            if left < right:
-                intervals.append((left, right))
-        if not intervals:
-            continue
-        bit = 1 << i
-        for left, right in _merge_intervals(intervals):
-            diff[left] ^= bit
-            diff[right] ^= bit
-
-    cur_mask = 0
-    cur_t = 0
-    vers_by_mask: dict[int, list[Key]] = {}
-    t_by_mask: dict[int, int] = {}
-    rel_info: dict[Key, tuple[int, int]] = {}
-
-    for idx in range(num_rels):
-        delta = diff[idx]
-        if delta:
-            tmp = delta
-            while tmp:
-                lsb = tmp & -tmp
-                bit_i = lsb.bit_length() - 1
-                if cur_mask & lsb:
-                    cur_t -= adv_unit_w[bit_i]
-                else:
-                    cur_t += adv_unit_w[bit_i]
-                tmp ^= lsb
-            cur_mask ^= delta
-        key = pkg_rels[idx]
-        rel_info[key] = (cur_mask, cur_t)
-        bucket = vers_by_mask.get(cur_mask)
-        if bucket is None:
-            vers_by_mask[cur_mask] = [key]
-            t_by_mask[cur_mask] = cur_t
-        else:
-            bucket.append(key)
-
-    masks_sorted = [(t_by_mask[m], vers, m) for m, vers in vers_by_mask.items()]
-    masks_sorted.sort(key=lambda item: (item[0], item[1][0]))
-    return adv_index, masks_sorted, rel_info
+MAX_SET_SIZE = 8          # largest set of one deployment's upgrades searched for
+NODE_BUDGET = 10_000      # search steps for a whole plan; keeps a plan well under a second
 
 
-def _eval_dep_for_pkg(
-    day: int,
-    crit: int,
-    current_ver: Key,
-    open_exps: list[tuple[str, int]],
-    adv_index: dict[str, tuple[int, int]],
-    masks_sorted: list[tuple[int, list[Key], int]],
-) -> Optional[tuple[int, Key, int, int, int, list[tuple[int, int]], list[tuple[int, int]]]]:
-    """Compute per-(dep, pkg) best upgrade and reusable exposure stats.
+def _weight(day, criticality, advisory, fix_by):
+    exploited = advisory["exploited_day"] is not None and advisory["exploited_day"] <= day
+    return (criticality * advisory["severity"] * (10 if exploited else 1)
+            * (5 if day > fix_by else 1))
 
-    Returns None if no release > current_ver closes any open exposure.
-    Otherwise returns:
-      (best_net_gain, best_ver, best_min_fix_by,
-       open_mask, open_total_cur_w, overdue_open, open_items)
-    """
-    open_mask = 0
-    open_total_cur_w = 0
-    overdue_open: list[tuple[int, int]] = []
-    open_items: list[tuple[int, int]] = []
 
-    for adv_id, fix_by in open_exps:
-        adv_i, unit_w = adv_index[adv_id]
-        open_mask |= 1 << adv_i
-        new_w = crit * unit_w
-        if day > fix_by:
-            cur_w = new_w * 5
-            if new_w:
-                overdue_open.append((adv_i, cur_w - new_w))
-        else:
-            cur_w = new_w
-        open_total_cur_w += cur_w
-        open_items.append((adv_i, fix_by))
+class _Plan:
+    def __init__(self, day, slots, deployments, releases, advisories, requires):
+        self.slots = slots
+        self.releases = releases
+        self.advisories = advisories
+        self.requires = requires
+        self.nodes = 0
+        self.used = 0
+        self.shared = set()          # (package, key) of planned non-plain upgrades
+        self.deps = {dep["deployment_id"]: dep for dep in deployments}
+        self.assign = {dep_id: {} for dep_id in self.deps}     # planned upgrades
+        self.final = {dep_id: dict(dep["packages"]) for dep_id, dep in self.deps.items()}
+        self.rev = {}                # dep -> package -> {requirer: (low, high)} in `final`
+        self.rev0 = {}               # dep -> package -> [(requirer, low, high)] as running
+        for dep_id, dep in self.deps.items():
+            self.rev[dep_id], self.rev0[dep_id] = {}, {}
+            for package, key in dep["packages"].items():
+                for target, low, high in requires.get((package, key), ()):
+                    self.rev[dep_id].setdefault(target, {})[package] = (low, high)
+                    self.rev0[dep_id].setdefault(target, []).append((package, low, high))
+        self.epoch = {dep_id: 0 for dep_id in self.deps}
+        self.ranked = self._rank(day)
+        self.failed = {}             # (dep, advisory) -> stamp of a failed set search
+        self.stalled = {}            # (dep, advisory) -> stamp of a walk that added nothing
+        self.shared_count = {}       # package -> shared slots planned for it
+        self.shared_keys = {}        # package -> sorted keys with a shared slot
+        self.closing = {}            # advisory -> {key: True when the release is outside its ranges}
 
-    best_penalty: Optional[int] = None
-    best_ver: Optional[Key] = None
-    best_mask = 0
+    def _rank(self, day):
+        ranked = []
+        for dep in self.deps.values():
+            for exposure in dep["open"]:
+                package = exposure["package"]
+                if package in dep["packages"]:
+                    advisory = self.advisories[exposure["advisory_id"]]
+                    weight = _weight(day, dep["criticality"], advisory, exposure["fix_by"])
+                    ranked.append((-weight, dep["deployment_id"], exposure["advisory_id"], package))
+        ranked.sort(key=lambda item: item[:3])
+        return ranked
 
-    for t_val, vers, mask in masks_sorted:
-        base_penalty = crit * t_val
-        if best_penalty is not None and base_penalty > best_penalty:
-            break
-        if vers[-1] <= current_ver:
-            continue
-        if (open_mask & ~mask) == 0:
-            continue
+    # slots
 
-        ov_stay = 0
-        if overdue_open:
-            for adv_i, diff_w in overdue_open:
-                if (mask >> adv_i) & 1:
-                    ov_stay += diff_w
+    def cost(self, package, key):
+        return 0 if package[0] != "plain" and (package, key) in self.shared else 1
 
-        penalty = base_penalty + ov_stay
-        if best_penalty is None or penalty <= best_penalty:
-            cand_ver = vers[bisect_right(vers, current_ver)]
-            if (
-                best_penalty is None
-                or penalty < best_penalty
-                or cand_ver < best_ver
-            ):
-                best_penalty = penalty
-                best_ver = cand_ver
-                best_mask = mask
+    # rule 3 for one more upgrade on top of what is planned
 
-    if best_ver is None or best_penalty is None:
+    def allows(self, dep_id, package, key):
+        final = self.final[dep_id]
+        for target, low, high in self.requires.get((package, key), ()):
+            running = final.get(target)
+            if running is None or not in_range(running, (low, high)):
+                return False
+        for low_high in self.rev[dep_id].get(package, {}).values():
+            if not in_range(key, low_high):
+                return False
+        return True
+
+    def commit(self, dep_id, upgrades):
+        rev, final = self.rev[dep_id], self.final[dep_id]
+        for package, key in upgrades.items():
+            for target, _, _ in self.requires.get((package, final[package]), ()):
+                rev.get(target, {}).pop(package, None)
+        for package, key in upgrades.items():
+            self.used += self.cost(package, key)
+            if package[0] != "plain" and (package, key) not in self.shared:
+                self.shared.add((package, key))
+                self.shared_count[package] = self.shared_count.get(package, 0) + 1
+                insort(self.shared_keys.setdefault(package, []), key)
+            final[package] = key
+            self.assign[dep_id][package] = key
+            for target, low, high in self.requires.get((package, key), ()):
+                rev.setdefault(target, {})[package] = (low, high)
+        self.epoch[dep_id] += 1
+
+    # the walk
+
+    def newer(self, dep_id, package):
+        versions = self.releases.get(package, ())
+        return versions[bisect_right(versions, self.deps[dep_id]["packages"][package]):]
+
+    def closing_versions(self, dep_id, adv_id, package):
+        """Released versions newer than the one run that lie outside the advisory's ranges."""
+        flags = self.closing.get(adv_id)
+        if flags is None:
+            ranges = self.advisories[adv_id]["ranges"]
+            flags = {key: not in_ranges(key, ranges) for key in self.releases.get(package, ())}
+            self.closing[adv_id] = flags
+        if self.used >= self.slots:       # only releases that join a shared slot are affordable
+            running = self.deps[dep_id]["packages"][package]
+            return [key for key in self.shared_keys.get(package, ()) if key > running and flags[key]]
+        return [key for key in self.newer(dep_id, package) if flags[key]]
+
+    def walk(self):
+        added = False
+        for _, dep_id, adv_id, package in self.ranked:
+            if package in self.assign[dep_id]:
+                continue
+            if self.used >= self.slots and package[0] == "plain":
+                continue
+            stamp = (self.epoch[dep_id], self.shared_count.get(package, 0))
+            if self.stalled.get((dep_id, adv_id)) == stamp:
+                continue
+            for key in self.closing_versions(dep_id, adv_id, package):
+                if self.used + self.cost(package, key) <= self.slots and self.allows(dep_id, package, key):
+                    self.commit(dep_id, {package: key})
+                    added = True
+                    break
+            else:
+                self.stalled[(dep_id, adv_id)] = stamp
+        return added
+
+    # sets of upgrades
+
+    def violation(self, dep_id, assign):
+        """First broken requirement of `assign`: None, ("fail",), ("need", package, low, high)
+        or ("move", package)."""
+        running = self.deps[dep_id]["packages"]
+        for package, key in assign.items():
+            for target, low, high in self.requires.get((package, key), ()):
+                other = assign.get(target, running.get(target))
+                if other is None:
+                    return ("fail",)
+                if not in_range(other, (low, high)):
+                    return ("fail",) if target in assign else ("need", target, low, high)
+        for target, key in assign.items():
+            for requirer, low, high in self.rev0[dep_id].get(target, ()):
+                if requirer not in assign and not in_range(key, (low, high)):
+                    return ("move", requirer)
         return None
 
-    net_gain = open_total_cur_w - best_penalty
-    min_closed_fix_by: Optional[int] = None
-    for adv_i, fix_by in open_items:
-        if not ((best_mask >> adv_i) & 1):
-            if min_closed_fix_by is None or fix_by < min_closed_fix_by:
-                min_closed_fix_by = fix_by
+    def search(self, dep_id, assign, added, cost, budget, remaining):
+        """Smallest-first search for upgrades to add to `assign` until every requirement
+        holds; returns the added upgrades or None."""
+        self.nodes += 1
+        if self.nodes > NODE_BUDGET:
+            return None
+        found = self.violation(dep_id, assign)
+        if found is None:
+            return added
+        if found[0] == "fail" or budget == 0:
+            return None
+        package = found[1]
+        running = self.deps[dep_id]["packages"][package]
+        for key in self.releases.get(package, ())[bisect_right(self.releases.get(package, ()), running):]:
+            if found[0] == "need" and not in_range(key, (found[2], found[3])):
+                continue
+            step = self.cost(package, key)
+            if cost + step > remaining:
+                continue
+            result = self.search(dep_id, assign | {package: key}, added | {package: key},
+                                 cost + step, budget - 1, remaining)
+            if result is not None:
+                return result
+        return None
 
-    return (
-        net_gain,
-        best_ver,
-        min_closed_fix_by if min_closed_fix_by is not None else 0,
-        open_mask,
-        open_total_cur_w,
-        overdue_open,
-        open_items,
-    )
+    def smallest_set(self, dep_id, adv_id, package):
+        """The fewest upgrades that, with the deployment's plan so far, close the exposure
+        and satisfy rule 3 within the remaining slots; None when there is none."""
+        key = (dep_id, adv_id)
+        stamp = (self.epoch[dep_id], len(self.shared))
+        if self.failed.get(key) == stamp:
+            return None
+        remaining = self.slots - self.used
+        found = self._smallest_set(dep_id, adv_id, package, remaining)
+        if found is None:
+            self.failed[key] = stamp
+        return found
+
+    def _smallest_set(self, dep_id, adv_id, package, remaining):
+        targets = [(key, self.cost(package, key)) for key in self.closing_versions(dep_id, adv_id, package)]
+        targets = [(key, step) for key, step in targets if step <= remaining]
+        base = self.assign[dep_id]
+        for budget in range(1, MAX_SET_SIZE + 1 if targets else 1):
+            for key, step in targets:
+                found = self.search(dep_id, base | {package: key}, {package: key}, step,
+                                    budget - 1, remaining)
+                if found is not None:
+                    return found
+            if self.nodes > NODE_BUDGET:
+                break
+        return None
+
+    def add_one_set(self):
+        for _, dep_id, adv_id, package in self.ranked:
+            if package in self.assign[dep_id] or (self.used >= self.slots and package[0] == "plain"):
+                continue
+            found = self.smallest_set(dep_id, adv_id, package)
+            if found is not None:
+                self.commit(dep_id, found)
+                return True
+        return False
+
+    def run(self):
+        while self.slots > 0:
+            if self.walk():
+                continue
+            if not self.add_one_set():
+                break
+        return sorted((dep_id, package, key) for dep_id, upgrades in self.assign.items()
+                      for package, key in upgrades.items())
 
 
-def choose_upgrades(
-    day: int,
-    slots: int,
-    deployments: list[dict],
-    releases: dict[PkgKey, list[Key]],
-    advisories: dict[str, dict],
-) -> list[tuple[str, PkgKey, Key]]:
-    """Select upgrades on `day` within `slots` (shared across non-plain
-    (package, target_key) pairs; 1 slot per plain upgrade) to minimize
-    quarter loss while strictly preserving Rules 3 and 4 (rows 114-116).
-    """
+def choose_upgrades(day, slots, deployments, releases, advisories, requires):
     if slots <= 0 or not deployments:
         return []
-
-    active_pkgs: set[PkgKey] = set()
-    # per-package list of (dep_id, crit, current_ver, open_exps)
-    deps_by_pkg: dict[PkgKey, list[tuple[str, int, Key, list[tuple[str, int]]]]] = {}
-
-    for dep in deployments:
-        open_list = dep["open"]
-        if not open_list:
-            continue
-        packages: dict[PkgKey, Key] = dep["packages"]
-        open_by_pkg: dict[PkgKey, list[tuple[str, int]]] = {}
-        for exp in open_list:
-            pkg = exp["package"]
-            if pkg not in packages:
-                continue
-            active_pkgs.add(pkg)
-            bucket = open_by_pkg.get(pkg)
-            if bucket is None:
-                open_by_pkg[pkg] = [(exp["advisory_id"], exp["fix_by"])]
-            else:
-                bucket.append((exp["advisory_id"], exp["fix_by"]))
-        dep_id = dep["deployment_id"]
-        crit = dep["criticality"]
-        for pkg, open_exps in open_by_pkg.items():
-            deps_by_pkg.setdefault(pkg, []).append(
-                (dep_id, crit, packages[pkg], open_exps)
-            )
-
-    if not active_pkgs:
-        return []
-
-    advs_by_pkg: dict[PkgKey, list[tuple[str, dict]]] = {pkg: [] for pkg in active_pkgs}
-    for adv_id, adv in advisories.items():
-        pkg = adv["package"]
-        if pkg in advs_by_pkg:
-            advs_by_pkg[pkg].append((adv_id, adv))
-
-    chosen: dict[tuple[str, PkgKey], Key] = {}
-    chosen_shared: dict[PkgKey, list[tuple[Key, int, int]]] = {}  # pkg -> [(ver, mask, t_val)]
-    # Max-heap entries:
-    # (-gain, min_fix_by, is_nonplain, dep_id, pkg[0], pkg[1], target_ver, gen)
-    # where is_nonplain is 0 for plain, 1 for non-plain (or doesn't matter; dep_id/pkg unique)
-    heap: list[tuple[int, int, int, str, str, str, Key, int]] = []
-
-    # State per non-plain package for incremental updates on slot selection
-    # pkg -> dict with keys:
-    #   "deps": list of dep records
-    #   "cand_vs": sorted list of candidate Keys
-    #   "cand_data": dict[Key, [total_gain, pos_count, any_count, min_fix, eligible_list]]
-    #   "dep_links": list of list[(Key, gain_for_dep, closed_min_fix)]
-    #   "dep_assigned": list[bool]
-    #   "rel_info": {Key: (mask, t_val)}
-    #   "gen": int
-    nonplain_state: dict[PkgKey, dict[str, Any]] = {}
-
-    def _compute_best_nonplain_entry(pkg: PkgKey) -> Optional[tuple[int, int, int, str, str, str, Key, int]]:
-        st = nonplain_state[pkg]
-        cand_data = st["cand_data"]
-        best_tuple: Optional[tuple[int, int, Key]] = None
-        for v in st["cand_vs"]:
-            total_pos_gain, total_all_gain, pos_cnt, any_cnt, _min_fix, _elig = cand_data[v]
-            if any_cnt == 0:
-                continue
-            # Prefer slots with positive-gain deployments; only use negative-only slots for Rule 4 tail
-            score = total_pos_gain if pos_cnt > 0 else total_all_gain
-            # Recompute min_fix across active eligible deployments only on top contenders
-            # Use quick tuple (-score, v) first? No, tie-break on min_fix then v:
-            cand_key = (-score, v)
-            if best_tuple is None:
-                best_tuple = cand_key
-            elif cand_key[0] < best_tuple[0]:
-                best_tuple = cand_key
-            elif cand_key[0] == best_tuple[0]:
-                # Exact tie on score: compute min_fix for both to break ties by urgency
-                pass
-        if best_tuple is None:
-            return None
-
-        best_neg_score = best_tuple[0]
-        # Gather all candidates tying on best_neg_score to break ties accurately by min_fix_by, then v
-        best_v: Optional[Key] = None
-        best_min_fix = 0
-        dep_assigned = st["dep_assigned"]
-        for v in st["cand_vs"]:
-            total_pos_gain, total_all_gain, pos_cnt, any_cnt, _mf, elig = cand_data[v]
-            if any_cnt == 0:
-                continue
-            score = total_pos_gain if pos_cnt > 0 else total_all_gain
-            if -score != best_neg_score:
-                continue
-            mf: Optional[int] = None
-            for dep_idx, d_gain, d_mf in elig:
-                if dep_assigned[dep_idx]:
-                    continue
-                if pos_cnt > 0 and d_gain < 0:
-                    continue
-                if mf is None or d_mf < mf:
-                    mf = d_mf
-            mf_val = mf if mf is not None else 0
-            if best_v is None or (mf_val, v) < (best_min_fix, best_v):
-                best_v = v
-                best_min_fix = mf_val
-
-        assert best_v is not None
-        return (best_neg_score, best_min_fix, 1, "", pkg[0], pkg[1], best_v, st["gen"])
-
-    for pkg in sorted(active_pkgs):
-        pkg_rels = releases.get(pkg)
-        if not pkg_rels:
-            continue
-        pkg_advs = advs_by_pkg[pkg]
-        dep_entries = deps_by_pkg[pkg]
-        dep_entries.sort(key=lambda item: item[0])
-
-        if not pkg_advs:
-            # No advisories -> no open exposures can exist, but guard anyway
-            continue
-
-        adv_index, masks_sorted, rel_info = _build_pkg_mask_table(day, pkg_rels, pkg_advs)
-
-        if pkg[0] == "plain":
-            for dep_id, crit, current_ver, open_exps in dep_entries:
-                res = _eval_dep_for_pkg(day, crit, current_ver, open_exps, adv_index, masks_sorted)
-                if res is None:
-                    continue
-                net_gain, best_ver, min_fix, *_ = res
-                heap.append((-net_gain, min_fix, 0, dep_id, pkg[0], pkg[1], best_ver, 0))
-            continue
-
-        # Non-plain ecosystem: evaluate per-dep stats and build shared candidate versions
-        dep_records: list[tuple[str, int, Key, int, int, list[tuple[int, int]], list[tuple[int, int]]]] = []
-        cand_set: set[Key] = set()
-
-        for dep_id, crit, current_ver, open_exps in dep_entries:
-            res = _eval_dep_for_pkg(day, crit, current_ver, open_exps, adv_index, masks_sorted)
-            if res is None:
-                continue
-            net_gain, best_ver, _min_fix, open_mask, open_total_cur_w, overdue_open, open_items = res
-            dep_records.append((dep_id, crit, current_ver, open_mask, open_total_cur_w, overdue_open, open_items))
-            cand_set.add(best_ver)
-
-            # Also include oldest closing release > current_ver for baseline/shared opportunities
-            start_idx = bisect_right(pkg_rels, current_ver)
-            for v in pkg_rels[start_idx:]:
-                m, _ = rel_info[v]
-                if (open_mask & ~m) != 0:
-                    cand_set.add(v)
-                    break
-
-        if not dep_records:
-            continue
-
-        # Add minimal-step versions covering maximum reachable deployments in top low-penalty masks
-        max_cur = max(rec[2] for rec in dep_records)
-        for _t_val, vers, _mask in masks_sorted[:12]:
-            # Oldest release in `vers` above the max reachable current_ver
-            if vers[0] > max_cur:
-                cand_set.add(vers[0])
-            else:
-                # Find largest current_ver < vers[-1]
-                best_reach = None
-                for rec in dep_records:
-                    cv = rec[2]
-                    if cv < vers[-1] and (best_reach is None or cv > best_reach):
-                        best_reach = cv
-                if best_reach is not None:
-                    cand_set.add(vers[bisect_right(vers, best_reach)])
-
-        # Deduplicate candidate versions that share the same mask AND same reachable deployment set:
-        # keep the oldest version per (mask, reachable_count)
-        cand_vs_raw = sorted(cand_set)
-        cur_vers_sorted = sorted(rec[2] for rec in dep_records)
-        seen_sig: set[tuple[int, int]] = set()
-        cand_vs: list[Key] = []
-        for v in cand_vs_raw:
-            m, _ = rel_info[v]
-            reach_cnt = bisect_left(cur_vers_sorted, v)
-            sig = (m, reach_cnt)
-            if sig not in seen_sig:
-                seen_sig.add(sig)
-                cand_vs.append(v)
-
-        # Evaluate each candidate version against eligible dep_records, caching by (dep_idx, mask)
-        cand_data: dict[Key, list[Any]] = {}
-        dep_links: list[list[tuple[Key, int, int]]] = [[] for _ in range(len(dep_records))]
-        gain_cache: dict[tuple[int, int], Optional[tuple[int, int]]] = {}
-
-        for v in cand_vs:
-            mask, t_val = rel_info[v]
-            total_pos_gain = 0
-            total_all_gain = 0
-            pos_cnt = 0
-            any_cnt = 0
-            elig: list[tuple[int, int, int]] = []
-
-            for dep_idx, (_dep_id, crit, current_ver, open_mask, open_total_cur_w, overdue_open, open_items) in enumerate(dep_records):
-                if v <= current_ver:
-                    continue
-                cache_key = (dep_idx, mask)
-                cached = gain_cache.get(cache_key)
-                if cache_key not in gain_cache:
-                    if (open_mask & ~mask) == 0:
-                        gain_cache[cache_key] = None
-                        continue
-                    ov_stay = 0
-                    if overdue_open:
-                        for adv_i, diff_w in overdue_open:
-                            if (mask >> adv_i) & 1:
-                                ov_stay += diff_w
-                    penalty = crit * t_val + ov_stay
-                    d_gain = open_total_cur_w - penalty
-                    d_mf: Optional[int] = None
-                    for adv_i, fix_by in open_items:
-                        if not ((mask >> adv_i) & 1):
-                            if d_mf is None or fix_by < d_mf:
-                                d_mf = fix_by
-                    cached = (d_gain, d_mf if d_mf is not None else 0)
-                    gain_cache[cache_key] = cached
-                elif cached is None:
-                    continue
-
-                d_gain, d_mf_val = cached
-                any_cnt += 1
-                total_all_gain += d_gain
-                if d_gain >= 0:
-                    pos_cnt += 1
-                    total_pos_gain += d_gain
-                elig.append((dep_idx, d_gain, d_mf_val))
-                dep_links[dep_idx].append((v, d_gain, d_mf_val))
-
-            if any_cnt > 0:
-                cand_data[v] = [total_pos_gain, total_all_gain, pos_cnt, any_cnt, 0, elig]
-
-        if not cand_data:
-            continue
-
-        nonplain_state[pkg] = {
-            "deps": dep_records,
-            "cand_vs": [v for v in cand_vs if v in cand_data],
-            "cand_data": cand_data,
-            "dep_links": dep_links,
-            "dep_assigned": [False] * len(dep_records),
-            "rel_info": rel_info,
-            "gen": 0,
-        }
-        entry = _compute_best_nonplain_entry(pkg)
-        if entry is not None:
-            heap.append(entry)
-
-    heapq.heapify(heap)
-    used_slots = 0
-
-    while heap and used_slots < slots:
-        neg_gain, _mf, is_nonplain, dep_id, eco, name, target_ver, gen = heapq.heappop(heap)
-        pkg = (eco, name)
-
-        if is_nonplain == 0:
-            chosen[(dep_id, pkg)] = target_ver
-            used_slots += 1
-            continue
-
-        st = nonplain_state[pkg]
-        if gen != st["gen"]:
-            continue
-
-        cand_data = st["cand_data"]
-        entry_data = cand_data.get(target_ver)
-        if entry_data is None or entry_data[3] == 0:
-            continue
-
-        pos_cnt = entry_data[2]
-        elig = entry_data[5]
-        dep_records = st["deps"]
-        dep_assigned = st["dep_assigned"]
-        dep_links = st["dep_links"]
-
-        # Assign all unassigned eligible deployments (only >= 0 if pos_cnt > 0; otherwise best/all)
-        newly_assigned: list[int] = []
-        for dep_idx, d_gain, _d_mf in elig:
-            if dep_assigned[dep_idx]:
-                continue
-            if pos_cnt > 0 and d_gain < 0:
-                continue
-            dep_assigned[dep_idx] = True
-            newly_assigned.append(dep_idx)
-            d_id = dep_records[dep_idx][0]
-            chosen[(d_id, pkg)] = target_ver
-
-        if not newly_assigned:
-            continue
-
-        used_slots += 1
-        mask, t_val = st["rel_info"][target_ver]
-        chosen_shared.setdefault(pkg, []).append((target_ver, mask, t_val))
-        del cand_data[target_ver]
-
-        # Incremental update of remaining candidate versions for `pkg`
-        for dep_idx in newly_assigned:
-            for v_link, d_gain, _d_mf in dep_links[dep_idx]:
-                cd = cand_data.get(v_link)
-                if cd is None:
-                    continue
-                cd[1] -= d_gain
-                cd[3] -= 1
-                if d_gain >= 0:
-                    cd[0] -= d_gain
-                    cd[2] -= 1
-
-        st["cand_vs"] = [v for v in st["cand_vs"] if v in cand_data and cand_data[v][3] > 0]
-
-        st["gen"] += 1
-        next_entry = _compute_best_nonplain_entry(pkg)
-        if next_entry is not None:
-            heapq.heappush(heap, next_entry)
-
-    # Free-rider completion (Row 115 + R2b):
-    # Any unassigned (dep, pkg) whose open exposure is closed by an already-planned
-    # shared slot (pkg, target_ver) costs 0 slots and MUST be added even when slots are used up.
-    for pkg, shared_list in chosen_shared.items():
-        st = nonplain_state[pkg]
-        dep_records = st["deps"]
-        dep_assigned = st["dep_assigned"]
-        for dep_idx, (dep_id, crit, current_ver, open_mask, open_total_cur_w, overdue_open, _open_items) in enumerate(dep_records):
-            if dep_assigned[dep_idx]:
-                continue
-            best_free_gain: Optional[int] = None
-            best_free_ver: Optional[Key] = None
-            for target_ver, mask, t_val in shared_list:
-                if target_ver <= current_ver:
-                    continue
-                if (open_mask & ~mask) == 0:
-                    continue
-                ov_stay = 0
-                if overdue_open:
-                    for adv_i, diff_w in overdue_open:
-                        if (mask >> adv_i) & 1:
-                            ov_stay += diff_w
-                d_gain = open_total_cur_w - (crit * t_val + ov_stay)
-                if best_free_gain is None or d_gain > best_free_gain or (
-                    d_gain == best_free_gain and target_ver < best_free_ver
-                ):
-                    best_free_gain = d_gain
-                    best_free_ver = target_ver
-            if best_free_ver is not None:
-                dep_assigned[dep_idx] = True
-                chosen[(dep_id, pkg)] = best_free_ver
-
-    return [(dep_id, pkg, ver) for (dep_id, pkg), ver in sorted(chosen.items())]
+    return _Plan(day, slots, deployments, releases, advisories, requires).run()

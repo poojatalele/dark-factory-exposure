@@ -239,6 +239,23 @@ class Api(unittest.TestCase):
         self.assertEqual(self.call("POST", "/_test/import", doc)[0], 204)
         self.assertEqual(at(4)[1]["exposures"][0]["via"], ["libz"])
 
+    def test_plan_with_dependencies(self):
+        post = lambda path, body, token="feed": self.call("POST", path, body, token)
+        rel = lambda pkg, ver, requires: post("/releases", {"ecosystem": "wren", "package": pkg, "version": ver, "day": 0, "requires": requires})
+        below = {"introduced": None, "fixed": "1.1.0"}
+        rel("libz", "1.0.0", []); rel("libz", "1.1.0", []); rel("libz", "2.0.0", [])
+        rel("api", "1.0.0", [{"package": "libz", "range": below}])
+        rel("worker", "1.0.0", [{"package": "libz", "range": below}])
+        rel("api", "2.0.0", [{"package": "libz", "range": {"introduced": "1.1.0", "fixed": None}}])
+        rel("worker", "2.0.0", [{"package": "libz", "range": {"introduced": "1.1.0", "fixed": "2.0.0"}}])
+        post("/advisories", {"advisory_id": "W1", "ecosystem": "wren", "package": "libz", "ranges": [{"introduced": None, "fixed": "1.1.0"}], "severity": 50, "likelihood": 1, "day": 1})
+        packages = [{"ecosystem": "wren", "package": n, "version": "1.0.0"} for n in ("libz", "api", "worker")]
+        post("/deployments/d1/scans", {"day": 2, "packages": packages}, "scan")
+        self.assertEqual(self.call("POST", "/plans", {"day": 7, "slots": 2}, "ops")[1]["plan"]["upgrades"], [])
+        status, body = self.call("POST", "/plans", {"day": 14, "slots": 3}, "ops")
+        self.assertEqual([(u["package"], u["version"]) for u in body["plan"]["upgrades"]],
+                         [("api", "2.0.0"), ("libz", "1.1.0"), ("worker", "2.0.0")])
+
     def test_tokens(self):
         self.assertEqual(self.call("POST", "/tokens", {"role": "feed", "token": "f2", "day": 0}, "ops")[1], {"token": {"role": "feed", "day": 0}})
         self.assertEqual(self.call("POST", "/releases", {"package": "a", "version": "1.0.0", "day": 0}, "feed")[0], 401)

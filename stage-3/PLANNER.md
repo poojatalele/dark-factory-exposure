@@ -1,36 +1,20 @@
-# Stage 2 Planner (`stage-2/app/planner.py`)
+# Stage 3 planner (`app/planner.py`)
 
-## Policy design (Rows 114–116)
-`choose_upgrades` extends the net-weight optimization from Stage 1 to Stage 2's `(ecosystem, package)` identity and shared-slot model while strictly preserving Rules 3 and 4 (including free-riders on already-chosen shared slots):
+Interface: `choose_upgrades(day, slots, deployments, releases, advisories, requires)` (see RUN.md). Pure, stdlib only.
 
-1. **Per-ecosystem slot model**:
-   - `plain`: each `(deployment_id, ("plain", name), target_key)` takes 1 dedicated slot.
-   - `wren` / `heron` / `crane`: all upgrades sharing `(("eco", name), target_key)` share **1 slot** across any number of deployments.
-2. **Value-per-slot optimization across deployments**:
-   - Uses a per-package advisory interval sweep (`O(advisories * ranges + releases)`) and bitmask penalty evaluation to find per-deployment net weight reduction:
-     `net_gain(d, pkg, v) = open_weight(d, pkg) - penalty(d, pkg, v)`.
-   - For non-plain packages, builds a deduplicated set of candidate target versions (each deployment's optimal net-gain version, oldest closing version, and minimal-step fleet-covering versions in top low-penalty masks) and scores each `(pkg, target_key)` group by total net gain closed across all eligible unassigned deployments per single shared slot.
-   - Uses a deterministic max-heap over independent packages (`-total_gain`, urgency `min_closed_fix_by`, tie-broken by `deployment_id`, `ecosystem`, `package`, `target_key`), incrementing slot updates only for the picked package.
-3. **Free-rider completion & Rule 4 tail**:
-   - Once a shared slot `(pkg, target_key)` is chosen, it is removed from further slot-charging; after the slot budget loop (even when `used == slots`), any remaining unassigned `(dep, pkg)` whose exposure is closed by an already-planned shared slot (`target_key > running`) joins it for 0 slots (row 115).
-   - Negative net-gain closing upgrades remain at the tail of the heap so Rule 4 holds whenever spare slots remain.
-4. **Deterministic output**: Returns upgrades sorted by `(deployment_id, ecosystem, package)`.
+## Policy (the stage-3 starting policy)
 
-## Latency (`python3.12 stage-2/app/test_planner.py`)
-- **Max volume** (300 deployments × 30 packages across all 4 ecosystems, 3,000 releases, 600 advisories, `slots=1000`): **37.31 ms** (6,406 upgrades in 1,000 slots).
-- **Adversarial single-package crane stress** (300 deployments, 3,000 releases on 1 package, 600 advisories): **30.03 ms** (296 upgrades in 1 slot).
+1. Rank the open exposures of the eligible deployments by weight on the plan's day (highest first; ties by `deployment_id`, then `advisory_id`).
+2. **Walk**: for each exposure whose deployment and package have no upgrade yet, add an upgrade to the oldest released, non-yanked, newer version that is outside the advisory's ranges, fits the slots (a shared slot of a non-plain package costs nothing) and that rule 3 allows on top of the deployment's plan so far. A walk is one pass over the list; walk again while a pass adds something.
+3. When a walk adds nothing, take the first exposure that some set of upgrades of its deployment closes, add the set with the fewest upgrades, and walk again. Stop when no exposure has such a set.
 
-## Comparison against Stage-2 starting policy
+## Rule 3 (requirements) and rule 4 (completeness)
 
-### Single-day net weight closed per slot budget (60 deployments × 15 packages, 120 advisories; sum over 5 seeds)
-| Slots | Stage-2 Baseline | Improved | Gain |
-|---:|---:|---:|---:|
-| 2 | 1,563,030 | 2,317,760 | +48.29% |
-| 5 | 2,910,795 | 4,458,680 | +53.18% |
-| 10 | 4,381,355 | 6,215,610 | +41.87% |
-| 20 | 5,556,755 | 7,619,100 | +37.11% |
+- Adding one upgrade is checked incrementally: the requirements of the new release must hold with what the deployment runs after the plan so far, and every requirement naming the package (made by any package as it will be run) must hold with the new version. A required package that is not run fails the requirement.
+- The set search is driven by violated requirements: start from "package P to version v" (v closes the exposure), find the first violated requirement, and branch on the only ways to repair it (the required package moves to a version in range; or the requiring package moves to any newer release). Iterative deepening on the set size finds the fewest upgrades; the cost of a set (slots) is bounded by the remaining slots. The search is complete for sets of at most `MAX_SET_SIZE` (8) upgrades.
+- `NODE_BUDGET` (10,000 search steps per plan) keeps a plan under a second at the stated maximum volume; when it runs out, no further sets are searched for, so rule 4 completeness is guaranteed below that budget (all the random small graphs in the tests), not for adversarial fleets above it.
+- Failed searches and walks are cached until the deployment's plan (or the shared slots of the package) changes.
 
-### 90-day quarter loss (80 deployments, 30 packages, 5 seeds each)
-- **Mixed ecosystems (`slots=3`, 15% `fixed=null`)**: `275,025,685` -> `256,469,130` (**-6.75%**, 5/5 seeds better: -8.38%, -1.12%, -19.21%, -9.36%, -2.13%).
-- **Shared-slot-heavy (`wren`/`heron`/`crane` only, `slots=3`, 15% `fixed=null`)**: `263,624,345` -> `261,388,995` (**-0.85%**, 5/5 seeds better: -3.53%, -0.51%, -0.81%, -1.09%, -0.23%).
-- **Bounded advisories (`slots=4`, `open_ended_prob=0.0`)**: `68,235,365` -> `49,650,695` (**-27.24%**, 5/5 seeds better: -43.28%, -21.91%, -30.50%, -15.97%, -32.09%).
+## Tests (`python3.12 app/test_planner.py`)
+
+The spec example (libz/api/worker: 3 slots plan three upgrades, 2 slots plan none), edge cases (yanked, shared slots, requirement of a package that is not run), 120 random small dependency graphs checked against an exhaustive reference of the policy (same plan) and an exhaustive rule-3 / rule-4 checker, and a max-volume timing (300 deployments x 30 packages, 3,000 releases, 600 advisories, slots 1,000: about 0.5 s on a heavily dependent fleet, 0.03 s through the service on a typical one).
