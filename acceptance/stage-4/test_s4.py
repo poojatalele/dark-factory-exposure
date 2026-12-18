@@ -380,3 +380,20 @@ def t_permission_matrix_stage4():
             err(call(m, p, t, body=b, key=k()), "forbidden", 403, "%s %s" % (p, t))
         err(call(m, p, None, body=b, key=k()), "unauthenticated", 401)
     err(accept("d1", "A", 9, 3, tok="tt2"), "not_found", 404)
+
+# ---------------- cache freshness (read-after-write) ----------------
+@test("323")
+def t_cache_read_after_write():
+    D = Drv4(); D.rel(None, "p", "1.0.0"); D.rel(None, "p", "2.0.0"); D.adv_("A", None, "p", [(None, "2.0.0")], sev=95, day=1)
+    D.scan("d1", [(None, "p", "1.0.0")], 5); D.scan("d2", [(None, "p", "1.0.0")], 10)
+    P = [(a, k) for a in (3, 5, 8, 10) for k in (None, 10)]
+    def chk(msg):
+        bad = compare(D, [p for p in P if p[0] <= D.hi and (p[1] is None or p[1] <= D.hi)]); ok(not bad, msg + str(bad[:1]))
+    chk("initial"); chk("repeat (cached)")
+    D.scan("d1", [(None, "p", "2.0.0")], 7); chk("late scan then known read")      # late scan; known=10 now sees it, as_of 8 no exposure
+    D.amend("A", 11, sev=40); chk("amend")
+    D.accept("d2", "A", 40, 11); chk("accept")
+    D.flag("A", 12, since=3); chk("flag")
+    D.wd("A", 13); chk("withdraw")
+    # reset invalidates
+    st(reset(deployments=D.deps), 204); eq(getx("/exposures?as_of=5")[1]["exposures"], []); eq(getx("/summary?as_of=5")[1]["open_exposures"], 0)
