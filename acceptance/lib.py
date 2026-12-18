@@ -11,7 +11,8 @@ import urllib.parse
 
 BASE = os.environ.get("BASE_URL", "http://127.0.0.1:18080")
 CASES = []          # (rows, name, function)
-STRIP = False       # stage-1 cases on a stage-2 service: ignore the added "ecosystem": "plain"
+STRIP = False       # stage-1 cases on a later service: ignore the added "ecosystem": "plain"
+STRIP_NEW = False   # earlier-stage cases on stage 3: ignore the added "requires": [] and "via"
 _keys = itertools.count()
 RUN = uuid.uuid4().hex[:12]
 
@@ -39,6 +40,10 @@ def eq(got, want, what=""):
 def _hook(obj):
     if STRIP and obj.get("ecosystem") == "plain":
         del obj["ecosystem"]
+    if STRIP_NEW:
+        if obj.get("requires") == []:
+            del obj["requires"]
+        obj.pop("via", None)
     return obj
 
 

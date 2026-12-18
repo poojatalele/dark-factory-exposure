@@ -10,8 +10,11 @@ import os
 import lib
 from lib import CASES, Fail
 
-if os.environ.get("STAGE") == "2":
+STAGE = int(os.environ.get("STAGE", "1"))
+if STAGE >= 2:
     import cases_s2  # noqa: F401
+if STAGE >= 3:
+    import cases_s3  # noqa: F401
 
 
 def main():
@@ -21,7 +24,8 @@ def main():
         if wanted and not any(x in name for x in wanted):
             continue
         label = ",".join(map(str, rows))
-        lib.STRIP = os.environ.get("STAGE") == "2" and fn.__module__ != "cases_s2"
+        lib.STRIP = STAGE >= 2 and fn.__module__ not in ("cases_s2", "cases_s3")
+        lib.STRIP_NEW = STAGE >= 3 and fn.__module__ != "cases_s3"
         try:
             fn()
             print(f"PASS rows {label:20} {name}", flush=True)

@@ -13,7 +13,8 @@ TIMES = defaultdict(list)
 STATUS_BAD = []
 
 
-S2 = os.environ.get("STAGE") == "2"
+S2 = os.environ.get("STAGE") in ("2", "3")
+S3 = os.environ.get("STAGE") == "3"
 ECOS = ["plain", "wren", "heron", "crane"]
 
 
@@ -50,9 +51,18 @@ def main():
     hot = int(os.environ.get("SKEW", "0"))
     per = (3000 - (100 - hot)) // hot if hot else 30
     releases = [(p, v) for i, p in enumerate(pkgs) for v in range(per if not hot or i < hot else 1)]
+    def requires(p, v):
+        """Stage 3: up to 10 requirements on lower packages of the same ecosystem, each just
+        short of the required package's next versions, so upgrades drag others along."""
+        i = int(p[1:])
+        return [{"package": f"p{j:03}", "range": {"introduced": None if (i + j) % 3 else "1.0.0",
+                                                  "fixed": f"1.0.{v + 3 + (i + j) % 4}"}}
+                for j in range(i - 4, -1, -4)][:10]
+
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda pv: call("release", "POST", "/releases", "f",
-                                      {"package": pv[0], "version": f"1.0.{pv[1]}", "day": 0, **eco(pv[0])}),
+                                      {"package": pv[0], "version": f"1.0.{pv[1]}", "day": 0, **eco(pv[0]),
+                                       **({"requires": requires(*pv)} if S3 else {})}),
                       releases))
 
         def adv(i):
@@ -107,6 +117,9 @@ def main():
 
     # a full quarter of 180 days: plans, rescans, changes, tokens (fills the stored responses)
     for day in range(1, 181):
+        if S3:      # history to read back
+            list(map(lambda d: call("scan", "POST", f"/deployments/d{d:03}/scans", "s",
+                                    scan_body(day)), rng.sample(range(300), 10)))
         plan, _ = call("plan 1000" if day % 2 else "plan 36", "POST", "/plans", "o",
                        {"day": day, "slots": 1000 if day % 2 else 36})
         if day % 3 == 0:
@@ -120,6 +133,13 @@ def main():
                  {"day": day, "team_id": "t00", "token": f"new{day}"})
             reads()
     call("plan 0", "POST", "/plans", "o", {"day": 181, "slots": 0})
+    if S3:
+        for day in (0, 1, 30, 90, 150, 179, 181) * 3:
+            call("as_of exposures", "GET", f"/exposures?limit=500&as_of={day}", "o")
+            call("as_of deep", "GET", f"/exposures?limit=500&after=d250/A0000&as_of={day}", "o")
+            call("as_of team", "GET", f"/exposures?limit=500&as_of={day}", "tok19")
+            call("as_of summary", "GET", f"/summary?as_of={day}", "o")
+            call("as_of deployment", "GET", f"/deployments/d007?as_of={day}", "o")
 
     for _ in range(5):
         _, data = call("export", "GET", "/_test/export")
@@ -161,6 +181,11 @@ def main():
             list(pool.map(lambda n: call(kind, "POST", "/plans", "o",
                                          {"day": 300 + n, "slots": 36}, expect=(201, 409)),
                           range(50)))
+    if S3:
+        with ThreadPoolExecutor(50) as pool:
+            list(pool.map(lambda n: call("c50/as_of mixed", "GET",
+                                         f"/summary?as_of={n * 3}" if n % 2 else
+                                         f"/exposures?limit=500&as_of={n * 3}", "o"), range(50)))
     with ThreadPoolExecutor(50) as pool:
         list(pool.map(lambda n: call("c50/exposures 500", "GET", "/exposures?limit=500", "o"),
                       range(50)))
