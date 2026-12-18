@@ -16,9 +16,9 @@ from .jsonutil import canonical, parse
 from .state import State
 from .transfer import export_document, import_document
 
-# More plan requests than this at once, and the planner could not serve the
-# last of them in time.
-_PLAN_QUEUE_LIMIT = 4
+# The planner can take over 100 ms at full volume, so it serves only a plan
+# request that has no other beside it; queued ones would miss the response time.
+_PLAN_QUEUE_LIMIT = 1
 
 
 @dataclass
