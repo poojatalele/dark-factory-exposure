@@ -32,3 +32,6 @@ Base: stage-3/ is a copy of accepted stage-2 revision 41c6a29 (repo commit ab1ab
 ## Overall
 218 MUST All stage-1 and stage-2 MUST rows keep passing (regression), with `requires` and `via` added; freezes/yanks still honoured by the planner; dashboard unchanged (still passes its rows); limits as before; SIGKILL durability and idempotency for releases with `requires`.
 219 MEASURE supplied harness, stage 3, isolated mode, passes.
+
+## Substitution record
+- Reviewer unavailable after "context canceled" (no reply for 45 min). Item R3 (planner v3) reassigned to builder, starting from the reviewer's uncommitted stage-3/app/planner.py + test_planner.py in the worktree. Verifier is the independent check of rules 3/4; lead reviews the planner. Reviewer's code review of B3 dropped (verifier acceptance + lead spot review replace it).
