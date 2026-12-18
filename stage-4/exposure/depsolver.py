@@ -337,8 +337,21 @@ class DepEnv:
         start = self._start_for(pkg)
         bad = self._pruned_sets.get(pkg)
         res = rels[start:] if not bad else [v for v in rels[start:] if v not in bad]
+        res = self._within_immovable(pkg, res)
         self._valid_cache[pkg] = res
         return res
+
+    def _within_immovable(self, pkg: PackageKey, versions: Sequence[Version]) -> Sequence[Version]:
+        """The versions allowed by running packages that have no newer release to move to."""
+        low, high = 0, len(versions)
+        for holder, req in self._running_incoming.get(pkg, ()):
+            if self._start_for(holder) < len(self.releases.get(holder, ())):
+                continue
+            if req.introduced is not None:
+                low = max(low, bisect_left(versions, req.introduced))
+            if req.fixed is not None:
+                high = min(high, bisect_left(versions, req.fixed))
+        return versions if (low, high) == (0, len(versions)) else versions[low:high]
 
     def reqs_of(self, pkg: PackageKey, ver: Version) -> tuple[Requirement, ...]:
         return self.requires.get(pkg, {}).get(ver, ())
