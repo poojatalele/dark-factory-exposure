@@ -252,16 +252,29 @@ def _effective_rate(
     closed: list[tuple[Advisory, int]],
     day: int,
     gap: int,
+    unit_cache: dict[tuple[str, int, int], float] | None = None,
 ) -> float:
     h_max = gap if gap > _HORIZON else _HORIZON
-    gap_sum = 0.0
-    h_sum = 0.0
+    inv_gap = (1.0 - _TAIL_WEIGHT) / gap
+    inv_h = _TAIL_WEIGHT / _HORIZON
+    total = 0.0
     for adv, fb in closed:
-        base = criticality * adv.severity
+        ov_key = -1 if fb < day else (h_max if fb >= day + h_max - 1 else fb - day)
+        ck = (adv.advisory_id, ov_key, gap)
+        if unit_cache is not None:
+            cached = unit_cache.get(ck)
+            if cached is not None:
+                total += criticality * cached
+                continue
+
+        gap_sum = 0.0
+        h_sum = 0.0
+        sev = adv.severity
         p = adv.likelihood / 1000.0
         if adv.exploited_day is not None and adv.exploited_day <= day:
+            base = sev * _EXPLOITED_FACTOR
             for dt in range(h_max):
-                wt = base * _EXPLOITED_FACTOR * (_OVERDUE_FACTOR if day + dt > fb else 1)
+                wt = base * (_OVERDUE_FACTOR if dt > ov_key and ov_key != h_max else 1) if ov_key >= 0 else base * _OVERDUE_FACTOR
                 if dt < gap:
                     gap_sum += wt
                 if dt < _HORIZON:
@@ -279,8 +292,8 @@ def _effective_rate(
                 elif p_by_t > 1.0:
                     p_by_t = 1.0
                 exp_f = 1.0 + 9.0 * p_by_t
-                ov = _OVERDUE_FACTOR if day + dt > fb else 1
-                wt = base * exp_f * ov
+                ov = _OVERDUE_FACTOR if (ov_key < 0 or (ov_key != h_max and dt > ov_key)) else 1
+                wt = sev * exp_f * ov
                 if dt < gap:
                     gap_sum += wt
                 if dt < _HORIZON:
@@ -288,12 +301,17 @@ def _effective_rate(
                 e_cur *= _DECAY_STEP
         else:
             for dt in range(h_max):
-                wt = base * (_OVERDUE_FACTOR if day + dt > fb else 1)
+                ov = _OVERDUE_FACTOR if (ov_key < 0 or (ov_key != h_max and dt > ov_key)) else 1
+                wt = sev * ov
                 if dt < gap:
                     gap_sum += wt
                 if dt < _HORIZON:
                     h_sum += wt
-    return (1.0 - _TAIL_WEIGHT) * (gap_sum / gap) + _TAIL_WEIGHT * (h_sum / _HORIZON)
+        unit_w = inv_gap * gap_sum + inv_h * h_sum
+        if unit_cache is not None:
+            unit_cache[ck] = unit_w
+        total += criticality * unit_w
+    return total
 
 
 def _net_bundle_rate(
@@ -304,6 +322,7 @@ def _net_bundle_rate(
     snapshot: Snapshot,
     day: int,
     gap: int,
+    unit_cache: dict[tuple[str, int, int], float] | None = None,
 ) -> float:
     """Net expected risk rate closed minus any newly opened advisories across `bundle`."""
     total_rate = 0.0
@@ -333,7 +352,7 @@ def _net_bundle_rate(
                     if not (new_mask & bit):
                         closed.append((adv, fb))
             if closed:
-                total_rate += _effective_rate(criticality, closed, day, gap)
+                total_rate += _effective_rate(criticality, closed, day, gap, unit_cache)
 
         newly_opened_mask = new_mask & ~open_mask
         if newly_opened_mask:
@@ -345,7 +364,7 @@ def _net_bundle_rate(
                     fb_days = 7 if sev >= 90 else (30 if sev >= 70 else (90 if sev >= 40 else 180))
                     opened.append((adv, day + fb_days))
             if opened:
-                total_rate -= _effective_rate(criticality, opened, day, gap)
+                total_rate -= _effective_rate(criticality, opened, day, gap, unit_cache)
 
     return total_rate
 
@@ -419,48 +438,65 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
     pkg_indices: dict[PackageKey, _PackageIndex] = {}
     pkg_summaries: dict[PackageKey, PkgReqSummary] = {}
     target_cache: dict[tuple[PackageKey, int, int, int], int] = {}
+    rate_cache: dict[tuple[str, int, int], float] = {}
     solve_cache = SolveCache()
     empty_paid: dict[PackageKey, set[Version]] = {}
     weekday = day % 7
 
+    dep_relevant_pkgs: set[PackageKey] = set()
+    if snapshot.requires:
+        for p, rel_map in snapshot.requires.items():
+            if rel_map:
+                dep_relevant_pkgs.add(p)
+                for reqs in rel_map.values():
+                    for req in reqs:
+                        dep_relevant_pkgs.add(req.package)
+
     env_by_running: dict[tuple[tuple[PackageKey, Version], ...], DepEnv] = {}
-    has_any_requires = bool(snapshot.requires)
-    dep_envs: dict[str, DepEnv] = {}
+    dep_envs: dict[str, DepEnv | None] = {}
+    dep_packages: dict[str, Mapping[PackageKey, Version]] = {}
     dep_by_pkg: dict[str, dict[PackageKey, list[tuple[Advisory, int]]]] = {}
+    no_closer: set[tuple[str, PackageKey]] = set()
 
     _UnitMember = tuple[str, tuple[tuple[PackageKey, Version], ...], float, int]
     plain_units: list[tuple[frozenset, list[_UnitMember]]] = []
     shared_groups: dict[frozenset, list[_UnitMember]] = {}
 
+    by_id_get = by_id.get
     for dep in snapshot.deployments:
         if weekday not in dep.windows or not dep.fix_by or _is_frozen(dep, day):
             continue
 
         dep_id = dep.deployment_id
-        if has_any_requires:
-            r_key = tuple(sorted(dep.packages.items()))
-            env = env_by_running.get(r_key)
-            if env is None:
-                env = DepEnv(
-                    dep.packages,
-                    snapshot.releases,
-                    snapshot.requires,
-                    pkg_summaries,
-                    running_key=r_key,
-                )
-                env_by_running[r_key] = env
-        else:
-            env = DepEnv(dep.packages, snapshot.releases, snapshot.requires, pkg_summaries)
+        dep_pkgs = dep.packages
+        dep_packages[dep_id] = dep_pkgs
+        env: DepEnv | None = None
+        if dep_relevant_pkgs:
+            rel_keys = dep_relevant_pkgs & dep_pkgs.keys()
+            if rel_keys:
+                rel_running = {p: dep_pkgs[p] for p in rel_keys}
+                r_key = tuple(sorted(rel_running.items()))
+                env = env_by_running.get(r_key)
+                if env is None:
+                    env = DepEnv(
+                        rel_running,
+                        snapshot.releases,
+                        snapshot.requires,
+                        pkg_summaries,
+                        running_key=r_key,
+                    )
+                    env_by_running[r_key] = env
         dep_envs[dep_id] = env
         gap = _next_window_gap(dep.windows, day)
 
         by_pkg: dict[PackageKey, list[tuple[Advisory, int]]] = {}
         for adv_id, fb in dep.fix_by.items():
-            adv = by_id.get(adv_id)
-            if adv is not None and adv.package in dep.packages:
+            adv = by_id_get(adv_id)
+            if adv is not None and adv.package in dep_pkgs:
                 by_pkg.setdefault(adv.package, []).append((adv, fb))
         dep_by_pkg[dep_id] = by_pkg
         seen_dep_bundles: set[tuple] = set()
+        env_has_deps = env is not None and env.has_deps
 
         for pkg, open_list in by_pkg.items():
             pkg_index = pkg_indices.get(pkg)
@@ -472,30 +508,34 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
 
             bundle: dict[PackageKey, Version] | None = None
             net_rate = 0.0
+            cur_ver = dep_pkgs[pkg]
 
             chosen = _choose_target(
-                pkg, dep.packages[pkg], open_list, pkg_index, day, target_cache
+                pkg, cur_ver, open_list, pkg_index, day, target_cache
             )
             if chosen is None:
+                no_closer.add((dep_id, pkg))
                 continue
 
-            if not env.has_deps:
+            if not env_has_deps or pkg not in dep_relevant_pkgs:
                 _, target, closed, _, _ = chosen
                 bundle = {pkg: target}
-                net_rate = _effective_rate(dep.criticality, closed, day, gap)
+                net_rate = _effective_rate(dep.criticality, closed, day, gap, rate_cache)
             else:
+                assert env is not None
                 if env.single_valid(pkg, chosen[1]):
                     bundle = {pkg: chosen[1]}
-                    net_rate = _effective_rate(dep.criticality, chosen[2], day, gap)
+                    net_rate = _effective_rate(dep.criticality, chosen[2], day, gap, rate_cache)
 
                 if bundle is None:
                     valid_seq = env.valid_newer(pkg)
                     if not valid_seq:
+                        no_closer.add((dep_id, pkg))
                         continue
                     valid_set = set(valid_seq)
 
                     cands = _best_closing_candidates(
-                        pkg_index, dep.packages[pkg], open_list, day, valid_set
+                        pkg_index, cur_ver, open_list, day, valid_set
                     )
                     if not cands:
                         open_mask = 0
@@ -504,13 +544,14 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                             if b_idx is not None:
                                 open_mask |= 1 << b_idx
                         rels = pkg_index.releases
-                        start = bisect_right(rels, dep.packages[pkg])
+                        start = bisect_right(rels, cur_ver)
                         cands = [
                             rels[i]
                             for i in range(len(rels) - 1, start - 1, -1)
                             if rels[i] in valid_set and (open_mask & ~pkg_index.masks[i]) != 0
                         ]
                     if not cands:
+                        no_closer.add((dep_id, pkg))
                         continue
 
                     single_bundle: dict[PackageKey, Version] | None = None
@@ -533,8 +574,12 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                         )
 
                     if repair_bundle is not None and single_bundle is not None:
-                        s_rate = _net_bundle_rate(dep.criticality, single_bundle, by_pkg, pkg_indices, snapshot, day, gap)
-                        r_rate = _net_bundle_rate(dep.criticality, repair_bundle, by_pkg, pkg_indices, snapshot, day, gap)
+                        s_rate = _net_bundle_rate(
+                            dep.criticality, single_bundle, by_pkg, pkg_indices, snapshot, day, gap, rate_cache
+                        )
+                        r_rate = _net_bundle_rate(
+                            dep.criticality, repair_bundle, by_pkg, pkg_indices, snapshot, day, gap, rate_cache
+                        )
                         if (r_rate / len(repair_bundle)) > s_rate:
                             bundle = repair_bundle
                             net_rate = r_rate
@@ -543,10 +588,14 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                             net_rate = s_rate
                     elif repair_bundle is not None:
                         bundle = repair_bundle
-                        net_rate = _net_bundle_rate(dep.criticality, bundle, by_pkg, pkg_indices, snapshot, day, gap)
+                        net_rate = _net_bundle_rate(
+                            dep.criticality, bundle, by_pkg, pkg_indices, snapshot, day, gap, rate_cache
+                        )
                     elif single_bundle is not None:
                         bundle = single_bundle
-                        net_rate = _net_bundle_rate(dep.criticality, bundle, by_pkg, pkg_indices, snapshot, day, gap)
+                        net_rate = _net_bundle_rate(
+                            dep.criticality, bundle, by_pkg, pkg_indices, snapshot, day, gap, rate_cache
+                        )
 
             if bundle is None or net_rate <= 0.0:
                 continue
@@ -567,6 +616,7 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
 
     upgrades: list[tuple[str, PackageKey, Version]] = []
     dep_upgrades: dict[str, dict[PackageKey, Version]] = {}
+    du_rel: set[str] = set()
     paid_slots: set = set()
     paid_by_pkg: dict[PackageKey, set[Version]] = {}
 
@@ -621,14 +671,25 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                 if conflict or not new_items:
                     continue
                 env = dep_envs[dep_id]
-                if env.has_deps and du:
-                    eff = dict(env.running)
-                    eff.update(du)
-                    for p, v in new_items:
-                        eff[p] = v
-                    moved = set(du) | {p for p, _ in new_items}
-                    if env.broken(eff, moved) is not None:
-                        continue
+                if env is not None and env.has_deps and dep_id in du_rel:
+                    has_rel_new = False
+                    for p, _ in new_items:
+                        if p in dep_relevant_pkgs:
+                            has_rel_new = True
+                            break
+                    if has_rel_new:
+                        eff = dict(env.running)
+                        moved: set[PackageKey] = set()
+                        for p, v in du.items():
+                            if p in eff:
+                                eff[p] = v
+                                moved.add(p)
+                        for p, v in new_items:
+                            if p in eff:
+                                eff[p] = v
+                                moved.add(p)
+                        if moved and env.broken(eff, moved) is not None:
+                            continue
                 valid_members.append((dep_id, new_items))
                 for p, v in new_items:
                     sk = _slot_key(dep_id, p, v)
@@ -640,6 +701,8 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                     du = dep_upgrades[dep_id]
                     for p, v in new_items:
                         du[p] = v
+                        if p in dep_relevant_pkgs:
+                            du_rel.add(dep_id)
                         sk = _slot_key(dep_id, p, v)
                         paid_slots.add(sk)
                         if p[0] != "plain":
@@ -651,7 +714,9 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
         paid_sorted = {p: sorted(vs, reverse=True) for p, vs in paid_by_pkg.items()}
         for dep_id, by_pkg in dep_by_pkg.items():
             env = dep_envs[dep_id]
+            dep_pkgs = dep_packages[dep_id]
             du = dep_upgrades.setdefault(dep_id, {})
+            env_has_deps = env is not None and env.has_deps
             for pkg, open_list in by_pkg.items():
                 if pkg[0] == "plain" or pkg in du:
                     continue
@@ -659,7 +724,7 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                 if not opts:
                     continue
                 pkg_index = pkg_indices[pkg]
-                running = env.running[pkg]
+                running = dep_pkgs[pkg]
                 open_mask = 0
                 overdue_mask = 0
                 for adv, fb in open_list:
@@ -672,6 +737,7 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                 cur_loss = _mask_loss(open_mask, overdue_mask, pkg_index.adv_base)
                 best_v = None
                 best_loss = cur_loss
+                pkg_has_deps = env_has_deps and pkg in dep_relevant_pkgs
                 for v in opts:
                     if v <= running:
                         break
@@ -684,12 +750,16 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                     res_loss = _mask_loss(mask, overdue_mask, pkg_index.adv_base)
                     if res_loss >= best_loss:
                         continue
-                    if env.has_deps:
+                    if pkg_has_deps:
+                        assert env is not None
                         eff = dict(env.running)
-                        eff.update(du)
+                        moved_free: set[PackageKey] = {pkg}
+                        for dp, dv in du.items():
+                            if dp in eff:
+                                eff[dp] = dv
+                                moved_free.add(dp)
                         eff[pkg] = v
-                        moved = set(du) | {pkg}
-                        if env.broken(eff, moved) is not None:
+                        if env.broken(eff, moved_free) is not None:
                             continue
                     best_loss = res_loss
                     best_v = v
@@ -699,8 +769,8 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
 
     # Rule 4 completion pass: if fewer than `slots` slots are used, ensure no open exposure
     # on any eligible deployment can be closed by a Rule-3-valid upgrade set in remaining slots.
-    if len(paid_slots) < slots and dep_envs:
-        dep_epoch: dict[str, int] = {d_id: 0 for d_id in dep_envs}
+    if len(paid_slots) < slots and dep_by_pkg:
+        dep_epoch: dict[str, int] = {d_id: 0 for d_id in dep_by_pkg}
         shared_epoch = 0
         failed_pair: dict[tuple[str, PackageKey], tuple[int, int, int]] = {}
 
@@ -711,10 +781,12 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                 if len(paid_slots) >= slots:
                     break
                 env = dep_envs[dep_id]
+                dep_pkgs = dep_packages[dep_id]
                 du = dep_upgrades.setdefault(dep_id, {})
+                env_has_deps = env is not None and env.has_deps
 
                 for pkg, open_list in by_pkg.items():
-                    if pkg in du:
+                    if pkg in du or (dep_id, pkg) in no_closer:
                         continue
                     rem_slots = slots - len(paid_slots)
                     if rem_slots == 0:
@@ -724,42 +796,55 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                         continue
 
                     pkg_index = pkg_indices[pkg]
-                    running = env.running[pkg]
+                    running = dep_pkgs[pkg]
                     open_mask = 0
                     for adv, _ in open_list:
                         b_idx = pkg_index.bit_of.get(adv.advisory_id)
                         if b_idx is not None:
                             open_mask |= 1 << b_idx
 
-                    valid_seq = env.valid_newer(pkg)
-                    if not valid_seq:
-                        failed_pair[(dep_id, pkg)] = state_sig
-                        continue
-
                     rels = pkg_index.releases
                     start = bisect_right(rels, running)
-                    valid_set = set(valid_seq) if env.has_deps else None
-                    closers_scored: list[tuple[int, int, Version]] = []
-                    for i in range(start, len(rels)):
-                        v = rels[i]
-                        if valid_set is not None and v not in valid_set:
-                            continue
-                        if (open_mask & ~pkg_index.masks[i]) != 0:
-                            loss = _mask_loss(pkg_index.masks[i], 0, pkg_index.adv_base)
-                            closers_scored.append((loss, -i, v))
-                    if not closers_scored:
-                        failed_pair[(dep_id, pkg)] = state_sig
-                        continue
-                    closers_scored.sort()
-                    closers = [v for _, _, v in closers_scored]
-
                     bundle: dict[PackageKey, Version] | None = None
-                    if not env.has_deps:
-                        bundle = {pkg: closers[0]}
+
+                    if not env_has_deps or pkg not in dep_relevant_pkgs:
+                        best_key: tuple[int, int] | None = None
+                        best_v = None
+                        for i in range(start, len(rels)):
+                            if (open_mask & ~pkg_index.masks[i]) != 0:
+                                loss = _mask_loss(pkg_index.masks[i], 0, pkg_index.adv_base)
+                                k = (loss, -i)
+                                if best_key is None or k < best_key:
+                                    best_key = k
+                                    best_v = rels[i]
+                        if best_v is None:
+                            failed_pair[(dep_id, pkg)] = state_sig
+                            continue
+                        bundle = {pkg: best_v}
                     else:
+                        assert env is not None
+                        valid_seq = env.valid_newer(pkg)
+                        if not valid_seq:
+                            failed_pair[(dep_id, pkg)] = state_sig
+                            continue
+                        valid_set = set(valid_seq)
+                        closers_scored: list[tuple[int, int, Version]] = []
+                        for i in range(start, len(rels)):
+                            v = rels[i]
+                            if v not in valid_set:
+                                continue
+                            if (open_mask & ~pkg_index.masks[i]) != 0:
+                                loss = _mask_loss(pkg_index.masks[i], 0, pkg_index.adv_base)
+                                closers_scored.append((loss, -i, v))
+                        if not closers_scored:
+                            failed_pair[(dep_id, pkg)] = state_sig
+                            continue
+                        closers_scored.sort()
+                        closers = [v for _, _, v in closers_scored]
+                        base_rel = {p: v for p, v in du.items() if p in dep_relevant_pkgs}
                         bundle = find_repair_bundle(
                             env,
-                            du,
+                            base_rel,
                             paid_by_pkg,
                             rem_slots,
                             pkg,
@@ -767,17 +852,22 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                             max_branches=_PHASE3_MAX_BRANCHES,
                             cache=solve_cache,
                         )
+
                     if bundle is not None:
                         new_shared = False
+                        rel_changed = False
                         for p, v in bundle.items():
                             du[p] = v
+                            if p in dep_relevant_pkgs:
+                                rel_changed = True
                             sk = _slot_key(dep_id, p, v)
                             if sk not in paid_slots and p[0] != "plain":
                                 new_shared = True
                                 paid_by_pkg.setdefault(p, set()).add(v)
                             paid_slots.add(sk)
                             upgrades.append((dep_id, p, v))
-                        dep_epoch[dep_id] += 1
+                        if rel_changed:
+                            dep_epoch[dep_id] += 1
                         if new_shared:
                             shared_epoch += 1
                         added_any = True

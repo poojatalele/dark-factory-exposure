@@ -27,19 +27,112 @@ def holds(ver: Version | None, req: Requirement) -> bool:
 
 class PkgReqSummary:
     """Fleet-wide summary of which releases of a package carry requirements."""
-    __slots__ = ("rel_req_indices", "has_any_reqs")
+    __slots__ = (
+        "rel_req_indices",
+        "entry_indices",
+        "has_any_reqs",
+        "ver_req_id",
+        "_cur_cache",
+        "_common_cache",
+        "_bounds_cache",
+    )
 
     def __init__(
         self, releases: Sequence[Version], pkg_reqs: Mapping[Version, tuple[Requirement, ...]]
     ) -> None:
         self.has_any_reqs = bool(pkg_reqs)
         entries: list[tuple[int, Version, tuple[Requirement, ...]]] = []
+        entry_indices: list[int] = []
+        ver_req_id: dict[Version, int] = {}
         if pkg_reqs and releases:
+            reqs_to_id: dict[tuple[Requirement, ...], int] = {}
+            for v, reqs in pkg_reqs.items():
+                if reqs:
+                    rid = reqs_to_id.get(reqs)
+                    if rid is None:
+                        rid = len(reqs_to_id) + 1
+                        reqs_to_id[reqs] = rid
+                    ver_req_id[v] = rid
             for idx, v in enumerate(releases):
                 reqs = pkg_reqs.get(v)
                 if reqs:
                     entries.append((idx, v, reqs))
+                    entry_indices.append(idx)
         self.rel_req_indices = entries
+        self.entry_indices = entry_indices
+        self.ver_req_id = ver_req_id
+        self._cur_cache: dict[
+            Version, tuple[int, tuple[Requirement, ...] | None, int]
+        ] = {}
+        self._common_cache: dict[int, tuple[frozenset[PackageKey], frozenset[Version]]] = {}
+        self._bounds_cache: dict[
+            int,
+            tuple[
+                tuple[tuple[Version, tuple[Requirement, ...]], ...],
+                dict[PackageKey, tuple[tuple[Version | None, Version | None], ...]],
+            ],
+        ] = {}
+
+    def cur_info(
+        self,
+        cur_ver: Version,
+        rels: Sequence[Version],
+        pkg_reqs: Mapping[Version, tuple[Requirement, ...]],
+    ) -> tuple[int, tuple[Requirement, ...] | None, int]:
+        cached = self._cur_cache.get(cur_ver)
+        if cached is not None:
+            return cached
+        start = bisect_right(rels, cur_ver)
+        cur_reqs = pkg_reqs.get(cur_ver)
+        entry_indices = self.entry_indices
+        if entry_indices:
+            lo = bisect_left(entry_indices, start)
+            if lo >= len(entry_indices):
+                lo = -1
+        else:
+            lo = -1
+        res = (start, cur_reqs, lo)
+        self._cur_cache[cur_ver] = res
+        return res
+
+    def suffix_common(self, lo: int) -> tuple[frozenset[PackageKey], frozenset[Version]]:
+        cached = self._common_cache.get(lo)
+        if cached is not None:
+            return cached
+        entries = self.rel_req_indices
+        common_pkgs: set[PackageKey] = {req.package for req in entries[lo][2]}
+        for idx in range(lo + 1, len(entries)):
+            if not common_pkgs:
+                break
+            common_pkgs &= {req.package for req in entries[idx][2]}
+        sub_vers = frozenset(v for _, v, _ in entries[lo:])
+        res = (frozenset(common_pkgs), sub_vers)
+        self._common_cache[lo] = res
+        return res
+
+    def suffix_bounds(
+        self, lo: int
+    ) -> tuple[
+        tuple[tuple[Version, tuple[Requirement, ...]], ...],
+        dict[PackageKey, tuple[tuple[Version | None, Version | None], ...]],
+    ]:
+        cached = self._bounds_cache.get(lo)
+        if cached is not None:
+            return cached
+        entries = self.rel_req_indices
+        sub = tuple((v, reqs) for _, v, reqs in entries[lo:])
+        bounds_by_q: dict[PackageKey, set[tuple[Version | None, Version | None]]] = {}
+        seen_reqs: set[tuple[Requirement, ...]] = set()
+        for _, reqs in sub:
+            if reqs in seen_reqs:
+                continue
+            seen_reqs.add(reqs)
+            for req in reqs:
+                bounds_by_q.setdefault(req.package, set()).add((req.introduced, req.fixed))
+        bounds_frozen = {q: tuple(bs) for q, bs in bounds_by_q.items()}
+        res = (sub, bounds_frozen)
+        self._bounds_cache[lo] = res
+        return res
 
 
 class DepEnv:
@@ -53,6 +146,7 @@ class DepEnv:
         "running_key",
         "shared_pkgs_sorted",
         "_start_idx",
+        "_pruned_sets",
         "_valid_cache",
         "_holders_of",
         "_running_on",
@@ -60,7 +154,6 @@ class DepEnv:
         "_in_bounds",
         "_deps_built",
         "_sig_cache",
-        "_req_opts_cache",
     )
 
     def __init__(
@@ -78,32 +171,31 @@ class DepEnv:
         self.running_key = running_key
         self.shared_pkgs_sorted: tuple[PackageKey, ...] | None = None
         self._start_idx: dict[PackageKey, int] = {}
-        self._valid_cache: dict[PackageKey, list[Version]] | None = None
+        self._pruned_sets: dict[PackageKey, set[Version] | frozenset[Version]] = {}
+        self._valid_cache: dict[PackageKey, Sequence[Version]] = {}
         self._holders_of: dict[PackageKey, tuple[PackageKey, ...]] = {}
         self._running_on: dict[tuple[PackageKey, PackageKey], tuple[Requirement, ...]] = {}
         self._running_incoming: dict[PackageKey, list[tuple[PackageKey, Requirement]]] = {}
         self._in_bounds: dict[PackageKey, tuple[tuple[Version | None, Version | None], ...]] = {}
         self._deps_built = False
         self._sig_cache: dict[PackageKey, tuple[dict[Version, int], list[Version]]] = {}
-        self._req_opts_cache: dict[tuple[PackageKey, Version | None, Version | None], list[Version]] = {}
 
         has_deps = False
-        for pkg, cur_ver in running.items():
+        for pkg in requires.keys() & running.keys():
+            cur_ver = running[pkg]
+            pkg_reqs = requires[pkg]
             summary = pkg_summaries.get(pkg)
             if summary is None:
-                rels = releases.get(pkg, ())
-                summary = PkgReqSummary(rels, requires.get(pkg, {}))
+                summary = PkgReqSummary(releases.get(pkg, ()), pkg_reqs)
                 pkg_summaries[pkg] = summary
             if summary.has_any_reqs:
-                rels = releases.get(pkg, ())
-                start = bisect_right(rels, cur_ver)
+                start, cur_reqs, lo = summary.cur_info(cur_ver, releases.get(pkg, ()), pkg_reqs)
                 self._start_idx[pkg] = start
-                cur_reqs = requires.get(pkg, {}).get(cur_ver)
                 if cur_reqs:
                     has_deps = True
                     for req in cur_reqs:
                         self._running_incoming.setdefault(req.package, []).append((pkg, req))
-                elif summary.rel_req_indices and summary.rel_req_indices[-1][0] >= start:
+                elif lo >= 0:
                     has_deps = True
         self.has_deps = has_deps
 
@@ -119,54 +211,46 @@ class DepEnv:
             return
         self._deps_built = True
         running = self.running
+        running_keys = running.keys()
         releases = self.releases
         requires = self.requires
-        if self.running_key is None:
-            self.running_key = tuple(sorted(running.items()))
-        self.shared_pkgs_sorted = tuple(sorted(p for p in running if p[0] != "plain"))
+        pkg_summaries = self.pkg_summaries
 
         holders_set: dict[PackageKey, set[PackageKey]] = {}
         in_bounds: dict[PackageKey, set[tuple[Version | None, Version | None]]] = {}
-        reqs_by_pkg_ver: dict[PackageKey, list[tuple[Version, tuple[Requirement, ...]]]] = {}
+        reqs_by_pkg_ver: dict[PackageKey, Sequence[tuple[Version, tuple[Requirement, ...]]]] = {}
         has_req_rels: set[PackageKey] = set()
+        pruned_sets: dict[PackageKey, set[Version] | frozenset[Version]] = {}
 
-        for p, cur_ver in running.items():
-            summary = self.pkg_summaries[p]
-            if not summary.has_any_reqs:
+        for p in requires.keys() & running_keys:
+            summary = pkg_summaries.get(p)
+            if summary is None or not summary.has_any_reqs:
                 continue
-            start = self._start_for(p)
-            cur_reqs = requires.get(p, {}).get(cur_ver)
+            cur_ver = running[p]
+            _, cur_reqs, lo = summary.cur_info(cur_ver, releases.get(p, ()), requires[p])
             if cur_reqs:
                 by_target: dict[PackageKey, list[Requirement]] = {}
                 for req in cur_reqs:
-                    if req.package in running:
-                        holders_set.setdefault(req.package, set()).add(p)
-                        in_bounds.setdefault(req.package, set()).add((req.introduced, req.fixed))
-                        by_target.setdefault(req.package, []).append(req)
+                    q = req.package
+                    if q in running_keys:
+                        holders_set.setdefault(q, set()).add(p)
+                        in_bounds.setdefault(q, set()).add((req.introduced, req.fixed))
+                        by_target.setdefault(q, []).append(req)
                 for target_q, rlist in by_target.items():
                     self._running_on[(p, target_q)] = tuple(rlist)
 
-            if summary.rel_req_indices:
-                entries = summary.rel_req_indices
-                lo, hi = 0, len(entries)
-                while lo < hi:
-                    mid = (lo + hi) // 2
-                    if entries[mid][0] < start:
-                        lo = mid + 1
-                    else:
-                        hi = mid
-                if lo < len(entries):
+            if lo >= 0:
+                common_targets, sub_vers = summary.suffix_common(lo)
+                if not (common_targets <= running_keys):
+                    pruned_sets[p] = sub_vers
+                else:
+                    sub, bounds_by_q = summary.suffix_bounds(lo)
                     has_req_rels.add(p)
-                    sub: list[tuple[Version, tuple[Requirement, ...]]] = []
-                    for _, v, reqs in entries[lo:]:
-                        sub.append((v, reqs))
-                        for req in reqs:
-                            if req.package in running:
-                                holders_set.setdefault(req.package, set()).add(p)
-                                in_bounds.setdefault(req.package, set()).add(
-                                    (req.introduced, req.fixed)
-                                )
                     reqs_by_pkg_ver[p] = sub
+                    for q, bs in bounds_by_q.items():
+                        if q in running_keys:
+                            holders_set.setdefault(q, set()).add(p)
+                            in_bounds.setdefault(q, set()).update(bs)
 
         for q, hs in holders_set.items():
             self._holders_of[q] = tuple(hs)
@@ -174,7 +258,6 @@ class DepEnv:
             self._in_bounds[q] = tuple(bs)
 
         # AC-3 fixed-point pruning on packages with candidate versions carrying requirements.
-        pruned_sets: dict[PackageKey, set[Version]] = {}
         valid_lists: dict[PackageKey, Sequence[Version]] = {}
 
         def get_valid(q: PackageKey) -> Sequence[Version]:
@@ -188,38 +271,47 @@ class DepEnv:
             valid_lists[q] = lst
             return lst
 
-        work: set[PackageKey] = set(has_req_rels)
+        work: set[PackageKey] = has_req_rels
         while work:
             next_work: set[PackageKey] = set()
             for p in work:
-                bad = pruned_sets.setdefault(p, set())
+                bad = pruned_sets.get(p)
                 kept: list[tuple[Version, tuple[Requirement, ...]]] = []
                 lost = False
                 for v, reqs in reqs_by_pkg_ver[p]:
                     ok = True
                     for req in reqs:
                         q = req.package
-                        if q not in running:
+                        if q not in running_keys:
                             ok = False
                             break
-                        if holds(running[q], req):
+                        rq = running[q]
+                        intro = req.introduced
+                        fixed = req.fixed
+                        if (intro is None or rq >= intro) and (fixed is None or rq < fixed):
                             continue
                         lst = get_valid(q)
                         if not lst:
                             ok = False
                             break
-                        if req.introduced is None:
-                            if req.fixed is not None and lst[0] >= req.fixed:
+                        if intro is None:
+                            if fixed is not None and lst[0] >= fixed:
                                 ok = False
                                 break
                         else:
-                            idx = bisect_left(lst, req.introduced)
-                            if idx >= len(lst) or (req.fixed is not None and lst[idx] >= req.fixed):
+                            idx = bisect_left(lst, intro)
+                            if idx >= len(lst) or (fixed is not None and lst[idx] >= fixed):
                                 ok = False
                                 break
                     if ok:
                         kept.append((v, reqs))
                     else:
+                        if bad is None:
+                            bad = set()
+                            pruned_sets[p] = bad
+                        elif isinstance(bad, frozenset):
+                            bad = set(bad)
+                            pruned_sets[p] = bad
                         bad.add(v)
                         lost = True
                 if lost:
@@ -230,28 +322,30 @@ class DepEnv:
                             next_work.add(h)
             work = next_work
 
-        self._valid_cache = {}
-        for p in running:
-            rels = releases.get(p, ())
-            start = self._start_for(p)
-            bad = pruned_sets.get(p)
-            if not bad:
-                self._valid_cache[p] = list(rels[start:])
-            else:
-                self._valid_cache[p] = [v for v in rels[start:] if v not in bad]
+        self._pruned_sets = pruned_sets
 
     def valid_newer(self, pkg: PackageKey) -> Sequence[Version]:
         if not self.has_deps:
             rels = self.releases.get(pkg, ())
             return rels[self._start_for(pkg):]
-        self._ensure_deps()
-        return self._valid_cache[pkg]
+        if not self._deps_built:
+            self._ensure_deps()
+        cached = self._valid_cache.get(pkg)
+        if cached is not None:
+            return cached
+        rels = self.releases.get(pkg, ())
+        start = self._start_for(pkg)
+        bad = self._pruned_sets.get(pkg)
+        res = rels[start:] if not bad else [v for v in rels[start:] if v not in bad]
+        self._valid_cache[pkg] = res
+        return res
 
     def reqs_of(self, pkg: PackageKey, ver: Version) -> tuple[Requirement, ...]:
         return self.requires.get(pkg, {}).get(ver, ())
 
     def holders_of(self, pkg: PackageKey) -> tuple[PackageKey, ...]:
-        self._ensure_deps()
+        if not self._deps_built:
+            self._ensure_deps()
         return self._holders_of.get(pkg, ())
 
     def running_reqs_on(self, holder: PackageKey, target: PackageKey) -> tuple[Requirement, ...]:
@@ -282,20 +376,57 @@ class DepEnv:
                     return holder, req
         return None
 
-    def _compatible_with_fixed(
-        self, pkg: PackageKey, ver: Version, fixed: dict[PackageKey, Version]
-    ) -> bool:
-        for req in self.reqs_of(pkg, ver):
-            fv = fixed.get(req.package)
-            if fv is not None and not holds(fv, req):
-                return False
+    def _filter_compatible(
+        self,
+        pkg: PackageKey,
+        cand_list: Sequence[Version],
+        fixed: dict[PackageKey, Version],
+        lo_v: Version | None = None,
+        hi_v: Version | None = None,
+    ) -> list[Version]:
+        if not cand_list:
+            return []
+        requires = self.requires
+        fixed_get = fixed.get
         for holder in self._holders_of.get(pkg, ()):
-            hv = fixed.get(holder)
+            hv = fixed_get(holder)
             if hv is not None:
-                for req in self.reqs_of(holder, hv):
-                    if req.package == pkg and not holds(ver, req):
-                        return False
-        return True
+                for req in requires.get(holder, {}).get(hv, ()):
+                    if req.package == pkg:
+                        ri = req.introduced
+                        if ri is not None and (lo_v is None or ri > lo_v):
+                            lo_v = ri
+                        rf = req.fixed
+                        if rf is not None and (hi_v is None or rf < hi_v):
+                            hi_v = rf
+        if lo_v is not None and hi_v is not None and lo_v >= hi_v:
+            return []
+        lo_i = 0 if lo_v is None else bisect_left(cand_list, lo_v)
+        hi_i = len(cand_list) if hi_v is None else bisect_left(cand_list, hi_v)
+        if lo_i >= hi_i:
+            return []
+        pkg_reqs = requires.get(pkg)
+        if not pkg_reqs:
+            return list(cand_list[lo_i:hi_i])
+        out: list[Version] = []
+        for idx in range(lo_i, hi_i):
+            u = cand_list[idx]
+            reqs = pkg_reqs.get(u)
+            if not reqs:
+                out.append(u)
+                continue
+            ok = True
+            for req in reqs:
+                fv = fixed_get(req.package)
+                if fv is not None:
+                    ri = req.introduced
+                    rf = req.fixed
+                    if (ri is not None and fv < ri) or (rf is not None and fv >= rf):
+                        ok = False
+                        break
+            if ok:
+                out.append(u)
+        return out
 
     def _rel_satisfies_target(
         self, pkg: PackageKey, ver: Version, target: PackageKey, target_ver: Version
@@ -309,12 +440,24 @@ class DepEnv:
         cached = self._sig_cache.get(pkg)
         if cached is not None:
             return cached
-        self._ensure_deps()
-        valid = self._valid_cache[pkg]
+        if not self._deps_built:
+            self._ensure_deps()
+        valid = self.valid_newer(pkg)
         n = len(valid)
         in_reqs = self._in_bounds.get(pkg, ())
-        in_masks = [0] * n
+        summary = self.pkg_summaries.get(pkg)
+        ver_req_id = summary.ver_req_id if summary is not None and summary.has_any_reqs else None
+
+        if not in_reqs and ver_req_id is None:
+            ver_to_id = dict.fromkeys(valid, 0)
+            desc_reps = [valid[-1]] if n > 0 else []
+            res = (ver_to_id, desc_reps)
+            self._sig_cache[pkg] = res
+            return res
+
+        in_masks: list[int] | None = None
         if in_reqs and n > 0:
+            in_masks = [0] * n
             delta = [0] * (n + 1)
             for b_idx, (lo, hi) in enumerate(in_reqs):
                 l_idx = 0 if lo is None else bisect_left(valid, lo)
@@ -328,37 +471,34 @@ class DepEnv:
                 cur_mask ^= delta[i]
                 in_masks[i] = cur_mask
 
-        ver_to_id: dict[Version, int] = {}
-        sig_ids: dict[tuple, int] = {}
-        desc_reps: list[Version] = []
+        ver_to_id = {}
+        sig_ids: dict[int | tuple[int, int], int] = {}
+        desc_reps = []
         seen_ids: set[int] = set()
-        pkg_reqs = self.requires.get(pkg, {})
-        for idx in range(n - 1, -1, -1):
-            v = valid[idx]
-            sig = (pkg_reqs.get(v, ()), in_masks[idx])
-            sid = sig_ids.get(sig)
-            if sid is None:
-                sid = len(sig_ids)
-                sig_ids[sig] = sid
-            ver_to_id[v] = sid
-            if sid not in seen_ids:
-                seen_ids.add(sid)
-                desc_reps.append(v)
+        if in_masks is None:
+            for idx in range(n - 1, -1, -1):
+                v = valid[idx]
+                rid = ver_req_id.get(v, 0) if ver_req_id else 0
+                ver_to_id[v] = rid
+                if rid not in seen_ids:
+                    seen_ids.add(rid)
+                    desc_reps.append(v)
+        else:
+            for idx in range(n - 1, -1, -1):
+                v = valid[idx]
+                rid = ver_req_id.get(v, 0) if ver_req_id else 0
+                sig = (rid, in_masks[idx])
+                sid = sig_ids.get(sig)
+                if sid is None:
+                    sid = len(sig_ids)
+                    sig_ids[sig] = sid
+                ver_to_id[v] = sid
+                if sid not in seen_ids:
+                    seen_ids.add(sid)
+                    desc_reps.append(v)
         res = (ver_to_id, desc_reps)
         self._sig_cache[pkg] = res
         return res
-
-    def req_options(self, pkg: PackageKey, req: Requirement) -> list[Version]:
-        key = (pkg, req.introduced, req.fixed)
-        cached = self._req_opts_cache.get(key)
-        if cached is not None:
-            return cached
-        valid = self.valid_newer(pkg)
-        lo = 0 if req.introduced is None else bisect_left(valid, req.introduced)
-        hi = len(valid) if req.fixed is None else bisect_left(valid, req.fixed)
-        opts = list(valid[lo:hi]) if lo < hi else []
-        self._req_opts_cache[key] = opts
-        return opts
 
     def equiv_versions(
         self,
@@ -387,7 +527,7 @@ class DepEnv:
             and not require_paid
             and not preserve_order
             and prefer_newest
-            and versions is self._valid_cache[pkg]
+            and versions is self._valid_cache.get(pkg)
         ):
             return desc_reps
 
@@ -422,14 +562,20 @@ class SolveCache:
         target_cands: Sequence[Version],
         prefer_newest: bool,
     ) -> tuple:
-        env._ensure_deps()
+        if env.running_key is None:
+            env.running_key = tuple(sorted(env.running.items()))
         base_key = tuple(sorted(base_upgrades.items())) if base_upgrades else ()
-        if paid_by_pkg and env.shared_pkgs_sorted:
-            dep_paid = tuple(
-                (p, tuple(sorted(paid_by_pkg[p])))
-                for p in env.shared_pkgs_sorted
-                if p in paid_by_pkg
-            )
+        if paid_by_pkg:
+            if env.shared_pkgs_sorted is None:
+                env.shared_pkgs_sorted = tuple(sorted(p for p in env.running if p[0] != "plain"))
+            if env.shared_pkgs_sorted:
+                dep_paid = tuple(
+                    (p, tuple(sorted(paid_by_pkg[p])))
+                    for p in env.shared_pkgs_sorted
+                    if p in paid_by_pkg
+                )
+            else:
+                dep_paid = ()
         else:
             dep_paid = ()
         return (env.running_key, base_key, dep_paid, target_pkg, tuple(target_cands), prefer_newest)
@@ -475,6 +621,8 @@ def _propagate(
 ) -> bool:
     """Propagate forced requirements and narrow candidate domains until fixed point."""
     running = env.running
+    if not env._deps_built:
+        env._ensure_deps()
     while queue:
         p = queue.pop()
         v = fixed[p]
@@ -498,10 +646,9 @@ def _propagate(
                 else:
                     forced_doms[q] = new_dom
             elif not holds(running[q], req):
-                opts = [
-                    u for u in env.req_options(q, req)
-                    if env._compatible_with_fixed(q, u, fixed)
-                ]
+                opts = env._filter_compatible(
+                    q, env.valid_newer(q), fixed, req.introduced, req.fixed
+                )
                 if not opts:
                     return False
                 if len(opts) == 1:
@@ -511,7 +658,7 @@ def _propagate(
                     forced_doms[q] = opts
 
         # 2. Incoming requirements ON p from running or forced/fixed holders.
-        for h in env.holders_of(p):
+        for h in env._holders_of.get(p, ()):
             if h in fixed:
                 for req in env.reqs_of(h, fixed[h]):
                     if req.package == p and not holds(v, req):
@@ -535,10 +682,7 @@ def _propagate(
                         broken_running = True
                         break
                 if broken_running:
-                    opts = [
-                        u for u in env.valid_newer(h)
-                        if env._compatible_with_fixed(h, u, fixed)
-                    ]
+                    opts = env._filter_compatible(h, env.valid_newer(h), fixed)
                     if not opts:
                         return False
                     if len(opts) == 1:
