@@ -11,6 +11,7 @@ import urllib.parse
 
 BASE = os.environ.get("BASE_URL", "http://127.0.0.1:18080")
 CASES = []          # (rows, name, function)
+STRIP = False       # stage-1 cases on a stage-2 service: ignore the added "ecosystem": "plain"
 _keys = itertools.count()
 RUN = uuid.uuid4().hex[:12]
 
@@ -35,6 +36,12 @@ def eq(got, want, what=""):
     check(got == want, f"{what}: got {repr(got)[:400]} want {repr(want)[:400]}")
 
 
+def _hook(obj):
+    if STRIP and obj.get("ecosystem") == "plain":
+        del obj["ecosystem"]
+    return obj
+
+
 def raw(method, path, data=None, headers=None, timeout=15, base=None):
     """(status, parsed JSON or None, bytes, seconds)."""
     url = urllib.parse.urlsplit(base or BASE)
@@ -49,7 +56,7 @@ def raw(method, path, data=None, headers=None, timeout=15, base=None):
         conn.close()
     seconds = time.monotonic() - started
     try:
-        parsed = json.loads(body) if body else None
+        parsed = json.loads(body, object_hook=_hook) if body else None
     except ValueError:
         parsed = None
     return status, parsed, body, seconds

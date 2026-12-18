@@ -13,6 +13,15 @@ TIMES = defaultdict(list)
 STATUS_BAD = []
 
 
+S2 = os.environ.get("STAGE") == "2"
+ECOS = ["plain", "wren", "heron", "crane"]
+
+
+def eco(package):
+    """Stage 2: the ecosystem of a package, spread over all four (nothing added for stage 1)."""
+    return {"ecosystem": ECOS[int(package[1:]) % 4]} if S2 and package[1:].isdigit() else {}
+
+
 def call(kind, method, path, token=None, body=None, data=None, expect=(200, 201, 204), key=None):
     headers = {}
     if token:
@@ -43,7 +52,7 @@ def main():
     releases = [(p, v) for i, p in enumerate(pkgs) for v in range(per if not hot or i < hot else 1)]
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda pv: call("release", "POST", "/releases", "f",
-                                      {"package": pv[0], "version": f"1.0.{pv[1]}", "day": 0}),
+                                      {"package": pv[0], "version": f"1.0.{pv[1]}", "day": 0, **eco(pv[0])}),
                       releases))
 
         def adv(i):
@@ -51,14 +60,15 @@ def main():
                      [{"introduced": f"1.0.{j}", "fixed": f"1.0.{j + 1}"} for j in range(9)]
             call("advisory", "POST", "/advisories", "f",
                  {"advisory_id": f"A{i:04}", "package": pkgs[i % (hot or 100)], "ranges": ranges,
-                  "severity": i % 101, "likelihood": i % 1001, "day": 0})
+                  "severity": i % 101, "likelihood": i % 1001, "day": 0, **eco(pkgs[i % (hot or 100)])})
 
         list(pool.map(adv, range(600)))
 
         def scan_body(day):
             chosen = pkgs[:hot] + rng.sample(pkgs[hot:], 30 - hot)
             return {"day": day, "packages": [
-                {"package": p, "version": f"1.0.{rng.randrange(8 if not hot or p in pkgs[:hot] else 1)}"}
+                {"package": p, "version": f"1.0.{rng.randrange(8 if not hot or p in pkgs[:hot] else 1)}",
+                 **eco(p)}
                 for p in (chosen if hot else rng.sample(pkgs, 30))]}
 
         list(pool.map(lambda d: call("scan", "POST", f"/deployments/{d['deployment_id']}/scans",
@@ -66,7 +76,20 @@ def main():
         list(pool.map(lambda i: call("exploited", "POST", f"/advisories/A{i:04}/exploited", "f",
                                      {"day": 0}), range(0, 200)))
 
+    if S2:      # yanks and freezes at volume
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(lambda pv: call("yank", "POST", "/yanks", "f",
+                                          {"package": pv, "version": "1.0.9", "day": 0, **eco(pv)}),
+                          pkgs[:hot or 100]))
+            list(pool.map(lambda i: call("freeze", "POST", "/freezes", "o",
+                                         {"deployment_id": f"d{i % 300:03}", "from": i % 180,
+                                          "until": i % 180 + 3, "day": 0}), range(1000)))
+
     def reads():
+        if S2:
+            call("dashboard", "GET", "/dashboard")
+            for name in ECOS:
+                call("exposures ecosystem", "GET", f"/exposures?limit=500&ecosystem={name}", "o")
         call("health", "GET", "/health")
         call("get deployment", "GET", f"/deployments/d{rng.randrange(300):03}", "o")
         call("get advisory", "GET", "/advisories/A0001", "o")

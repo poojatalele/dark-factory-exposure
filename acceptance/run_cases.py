@@ -5,7 +5,13 @@ import traceback
 
 import cases_api  # noqa: F401
 import cases_state  # noqa: F401
+import os
+
+import lib
 from lib import CASES, Fail
+
+if os.environ.get("STAGE") == "2":
+    import cases_s2  # noqa: F401
 
 
 def main():
@@ -15,6 +21,7 @@ def main():
         if wanted and not any(x in name for x in wanted):
             continue
         label = ",".join(map(str, rows))
+        lib.STRIP = os.environ.get("STAGE") == "2" and fn.__module__ != "cases_s2"
         try:
             fn()
             print(f"PASS rows {label:20} {name}", flush=True)

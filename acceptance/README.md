@@ -8,3 +8,12 @@
     <venv python> -B baseline.py 1 2 3 4 5           # row 61 (needs httpx; --largest)
 
 Row 73 (readability) is not tested black-box.
+
+## Stage 2
+
+    STAGE_DIR=stage-2 acceptance/serve.sh <rev> <dir> 18120     # and stage-1 of the same rev for S1_URL
+    STAGE=2 S1_URL=... <venv python> -B run_cases.py            # stage-1 regressions + cases_s2
+    <venv python> -B dashboard.py <rev>                         # rows 109-117, screenshots in reports/s2/<rev>/
+    STAGE=2 python3.12 -B volume.py                             # row 118
+    <venv python> -B baseline2.py 1 2 3                         # row 100
+    git diff --stat 7101238 <rev> -- stage-1                    # row 119: must be empty
