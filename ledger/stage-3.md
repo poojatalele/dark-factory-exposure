@@ -39,3 +39,10 @@ Stage 1 rows 1-73 and stage 2 rows 80-119 stay in force.
 - "a set of upgrades ... added to the plan together": the set may only add upgrades for pairs not yet in the plan, and must fit the remaining slots counting shared slots.
 - as_of syntax: decimal digits only; on /deployments/{id} it is judged after token, permission and path id.
 - A stage-1 export imported into stage 3 gets the same as_of floor as a stage-2 one.
+
+## Close (stage-3/ final at 5c3848639e636ba86d9299355cc14b83d8ee25ce)
+- Verifier ACCEPT, all MUST rows pass: acceptance/reports/s3/5c38486/verdict.md; isolated check r2-s3-1: stages 1-3 pass, claimed stage 3.
+- Reviewer: service accepted at cc34f41. The builder's later commits dbc66f1 and 680186b were accepted by the verifier's run on 5c38486.
+- Row 139: loss 56-71% below the stage 3 starting policy (3 profiles x 3 seeds). Row 149: 50 plans at once answer within 0.2 s.
+- Known limit: a search for an upgrade set stops after 1000 branches and then reports none.
+- Planner edits left uncommitted by the reviewer are not part of this revision.
