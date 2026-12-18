@@ -7,7 +7,7 @@ import json
 from bisect import bisect_left
 
 from .jsonutil import canonical
-from .planner import Advisory, Deployment, Snapshot
+from .planner import Advisory, Deployment, Requirement, Snapshot
 from .versions import parse
 
 _EXPLOITED_FACTOR = 10
@@ -50,7 +50,7 @@ class State:
         self.teams = {}
         self.deployments = {}
         self.tokens = {}      # token -> {"caller", "current"}; old tokens stay
-        self.releases = {}    # package id -> {version as released: {"day", "yanked"}}
+        self.releases = {}    # package id -> {as released: {"day", "yanked", "requires"}}
         self.advisories = {}  # advisory_id -> advisory document
         self.plans = {}       # str(day) -> upgrades
         tables = self._tables()
@@ -107,8 +107,9 @@ class State:
             self.highest_day = day
             self._touch("highest_day", "")
 
-    def add_release(self, package: str, version: str, day: int) -> None:
-        self.releases.setdefault(package, {})[version] = {"day": day, "yanked": None}
+    def add_release(self, package: str, version: str, day: int, requires: list) -> None:
+        self.releases.setdefault(package, {})[version] = {
+            "day": day, "yanked": None, "requires": requires}
         key = parse(package.partition("/")[0], version)
         self._released.setdefault(package, {})[key] = version
         self._touch("release", package)
@@ -301,4 +302,16 @@ class State:
             keys[package]: sorted(key for key, text in released.items()
                                   if not self.is_yanked(package, text))
             for package, released in self._released.items()}
-        return Snapshot(deployments=deployments, advisories=advisories, releases=releases)
+        requires = {}
+        for package, released in self._released.items():
+            ecosystem = keys[package][0]
+            for key, text in released.items():
+                found = self.releases[package][text]["requires"]
+                if found:
+                    requires.setdefault(keys[package], {})[key] = tuple(
+                        Requirement((ecosystem, r["package"]),
+                                    _bound(ecosystem, r["range"]["introduced"]),
+                                    _bound(ecosystem, r["range"]["fixed"]))
+                        for r in found)
+        return Snapshot(deployments=deployments, advisories=advisories, releases=releases,
+                        requires=requires)

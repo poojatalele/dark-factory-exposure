@@ -50,7 +50,8 @@ def _from_stage_1(kind: str, key: str, doc):
     Stored responses are left as they are, to be repeated exactly.
     """
     if kind == "release":
-        versions = {version: {"day": day, "yanked": None} for version, day in doc.items()}
+        versions = {version: {"day": day, "yanked": None, "requires": []}
+                    for version, day in doc.items()}
         return kind, package_id("plain", key), versions
     if kind == "advisory":
         return kind, key, {**doc, "ecosystem": "plain"}

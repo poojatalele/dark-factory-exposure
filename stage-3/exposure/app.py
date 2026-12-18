@@ -59,7 +59,7 @@ class App:
             Route("POST", ("advisories", None, "exploited"), feed, commands.exploited,
                   ids="advisory", shape=validation.exploited),
             Route("GET", ("advisories", None), ops, self._advisory, ids="advisory"),
-            Route("POST", ("yanks",), feed, commands.yank, shape=validation.release),
+            Route("POST", ("yanks",), feed, commands.yank, shape=validation.yank),
             Route("POST", ("freezes",), readers, commands.freeze, ids="caller",
                   shape=validation.freeze),
             Route("POST", ("deployments", None, "scans"), scanner, commands.scan,

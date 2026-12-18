@@ -15,7 +15,7 @@ def release(state, body, _ids):
     package = package_id(body["ecosystem"], body["package"])
     if state.released_as(package, body["version"]) is not None:
         raise conflict("already_released")
-    state.add_release(package, body["version"], body["day"])
+    state.add_release(package, body["version"], body["day"], body["requires"])
     return 201, {"release": body}
 
 

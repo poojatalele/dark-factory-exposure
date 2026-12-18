@@ -88,11 +88,30 @@ def day_of(body: dict) -> int:
     return integer(body["day"], 0)
 
 
-def release(value) -> dict:
-    """The body of a release, and of a yank."""
+def yank(value) -> dict:
     body = fields(value, ("package", "version", "day"), ("ecosystem",))
     named = package(body)
     return {**named, "version": version(body["version"], named["ecosystem"]), "day": day_of(body)}
+
+
+def release(value) -> dict:
+    body = fields(value, ("package", "version", "day"), ("ecosystem", "requires"))
+    named = package(body)
+    return {**named, "version": version(body["version"], named["ecosystem"]), "day": day_of(body),
+            "requires": _requirements(body.get("requires", []), named)}
+
+
+def _requirements(value, own: dict) -> list:
+    """Each names another package of the ecosystem, once, with a range of its versions."""
+    checked, named = [], {own["package"]}
+    for entry in items(value, 0, 10):
+        entry = fields(entry, ("package", "range"))
+        name = package_name(entry["package"])
+        if name in named:
+            raise invalid("a requirement names another package, once")
+        named.add(name)
+        checked.append({"package": name, "range": _range(entry["range"], own["ecosystem"])})
+    return checked
 
 
 def _range(value, ecosystem_name: str) -> dict:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from typing import Any, Mapping, Sequence
 
@@ -46,10 +46,21 @@ class Deployment:
 
 
 @dataclass(frozen=True)
+class Requirement:
+    """A release works only with `package` at introduced <= version < fixed."""
+    package: PackageKey
+    introduced: Version | None
+    fixed: Version | None
+
+
+@dataclass(frozen=True)
 class Snapshot:
     deployments: Sequence[Deployment]
     advisories: Mapping[PackageKey, Sequence[Advisory]]
     releases: Mapping[PackageKey, Sequence[Version]]
+    # Every release with requirements, yanked ones included: a running version may be yanked.
+    requires: Mapping[PackageKey, Mapping[Version, tuple[Requirement, ...]]] = field(
+        default_factory=dict)
 
 
 @dataclass(frozen=True)
