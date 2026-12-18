@@ -109,7 +109,9 @@ class State:
 
     def _touch(self, kind: str, key: str) -> None:
         self._dirty.add((kind, key))
-        self._summaries.clear()
+        # Changes are never dated before the highest day, so earlier days stay as they were.
+        for day in [d for d in self._summaries if d is None or d >= self.highest_day]:
+            del self._summaries[day]
         if kind == "deployment":
             self._views.pop(key, None)
         if kind in ("deployment", "release", "advisory"):
@@ -329,19 +331,34 @@ class State:
             self._summaries[as_of] = self._summarise(as_of)
         return self._summaries[as_of]
 
+    def _open_on(self, deployment_id: str, as_of):
+        """Criticality and (advisory_id, fix_by) of the exposures, now or at `as_of`.
+
+        A summary needs no more, and building whole pictures for it is slow.
+        """
+        deployment = self.deployments[deployment_id]
+        if as_of is None:
+            return deployment["criticality"], (
+                (advisory_id, exposure["fix_by"])
+                for advisory_id, exposure in deployment["exposures"].items())
+        entry, opened = self.history.at(deployment_id, as_of, deployment["exposures"])
+        return entry["criticality"], (
+            (advisory_id, since + _fix_days(self.advisories[advisory_id]["severity"]))
+            for advisory_id, since in opened.items())
+
     def _summarise(self, as_of) -> dict:
         day = self.highest_day if as_of is None else as_of
         total = overdue = exploited = risk = 0
         for deployment_id in self.deployment_ids:
-            picture = self._picture(deployment_id, as_of)
-            for advisory_id, exposure in picture["exposures"].items():
+            criticality, open_then = self._open_on(deployment_id, as_of)
+            for advisory_id, fix_by in open_then:
                 advisory = self.advisories[advisory_id]
-                weight = picture["criticality"] * advisory["severity"]
+                weight = criticality * advisory["severity"]
                 total += 1
                 if _exploited(advisory, day):
                     exploited += 1
                     weight *= _EXPLOITED_FACTOR
-                if day > exposure["fix_by"]:
+                if day > fix_by:
                     overdue += 1
                     weight *= _OVERDUE_FACTOR
                 risk += weight
