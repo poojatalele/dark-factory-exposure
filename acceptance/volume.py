@@ -132,7 +132,7 @@ def main():
             if day % 3 == 0:
                 aid = f"A{(day * 7) % 600:04}"
                 call("amend", "POST", f"/advisories/{aid}/amendments", "f",
-                     {"day": day, "severity": rng.randrange(101)})
+                     {"day": day, "severity": rng.randrange(101)}, expect=(200, 409))     # withdrawn one
             if day % 15 == 0:
                 call("withdraw", "POST", f"/advisories/A{599 - day // 15:04}/withdrawal", "f",
                      {"day": day})
