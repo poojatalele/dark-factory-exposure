@@ -17,10 +17,6 @@ from .jsonutil import canonical, parse
 from .state import State
 from .transfer import export_document, import_document
 
-# The planner can take over 100 ms at full volume, so it serves only a plan
-# request that has no other beside it; queued ones would miss the response time.
-_PLAN_QUEUE_LIMIT = 1
-
 _DASHBOARD = Path(__file__).parent / "static" / "dashboard.html"
 _JSON = "application/json"
 _HTML = "text/html; charset=utf-8"
@@ -50,6 +46,8 @@ class App:
         self._lock = threading.Lock()
         self._state = State(storage.records())
         self._plans_in_flight = 0
+        # True from the moment two plan requests overlap until none is in flight.
+        self._plan_burst = False
         self._count_lock = threading.Lock()
         feed, scanner, ops = ("feed",), ("scanner",), ("ops",)
         readers = ("team", "ops")
@@ -110,11 +108,13 @@ class App:
     def _counted_plan(self):
         with self._count_lock:
             self._plans_in_flight += 1
+            self._plan_burst = self._plan_burst or self._plans_in_flight > 1
         try:
             yield
         finally:
             with self._count_lock:
                 self._plans_in_flight -= 1
+                self._plan_burst = self._plan_burst and self._plans_in_flight > 0
 
     def _serve(self, route: Route, request: Request, url, segments: tuple):
         with self._lock:
@@ -181,7 +181,7 @@ class App:
             if body["day"] < self._state.highest_day:
                 raise conflict("stale_time")
             action = route.action
-            if action is commands.make_plan and self._plans_in_flight > _PLAN_QUEUE_LIMIT:
+            if action is commands.make_plan and self._plan_burst:
                 action = commands.make_burst_plan
             status, response = action(self._state, body, item)
             self._state.accept_day(body["day"])
