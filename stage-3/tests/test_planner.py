@@ -1,0 +1,223 @@
+"""Unit tests for stage-2/exposure/planner.py invariants, Stage 2 rules (96-99), and row 118 latency."""
+import os
+import sys
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from exposure.planner import Advisory, Deployment, Snapshot, plan
+from exposure.versions import ECOSYSTEMS, parse
+
+
+def P(name: str, eco: str = "plain") -> tuple[str, str]:
+    return (eco, name)
+
+
+class PlannerInvariantTests(unittest.TestCase):
+    def test_empty_and_zero_slots(self):
+        pkg = P("libz")
+        adv = Advisory("A1", pkg, (((1, 0, 0), (1, 2, 0)),), 80, 100, 0, None)
+        dep = Deployment("d1", 5, frozenset({0, 1, 2, 3, 4, 5, 6}), {pkg: (1, 0, 0)}, {"A1": 30})
+        snap = Snapshot([dep], {pkg: [adv]}, {pkg: [(1, 0, 0), (1, 2, 0)]})
+        self.assertEqual(plan(snap, 0, 0), [])
+        self.assertEqual(plan(Snapshot([], {}, {}), 0, 10), [])
+
+    def test_respects_windows_frozen_and_newer_released_only(self):
+        pz, pq = P("libz"), P("libq")
+        adv = Advisory("A1", pz, (((1, 0, 0), (1, 2, 0)),), 80, 100, 0, None)
+        d_win = Deployment("d1", 3, frozenset({1}), {pz: (1, 0, 0)}, {"A1": 30})
+        d_nofix = Deployment("d2", 5, frozenset({0, 1, 2}), {pz: (1, 0, 0)}, {"A1": 30})
+        d_frozen = Deployment("d4", 5, frozenset({0, 1, 2}), {pz: (1, 0, 0)}, {"A1": 30}, frozen=((0, 1),))
+        adv_q = Advisory("A2", pq, (((1, 0, 0), (2, 0, 0)),), 95, 500, 0, None)
+        d_q = Deployment("d3", 5, frozenset({0, 1, 2}), {pq: (1, 0, 0)}, {"A2": 7})
+        snap = Snapshot(
+            [d_win, d_nofix, d_frozen, d_q],
+            {pz: [adv], pq: [adv_q]},
+            {pz: [(1, 0, 0), (1, 2, 0)], pq: [(1, 0, 0)]},
+        )
+        self.assertEqual(plan(snap, 0, 5), [("d2", pz, (1, 2, 0))])
+        self.assertEqual(
+            set(plan(snap, 1, 5)),
+            {("d1", pz, (1, 2, 0)), ("d2", pz, (1, 2, 0))},
+        )
+        self.assertEqual(
+            set(plan(snap, 2, 5)),
+            {("d2", pz, (1, 2, 0)), ("d4", pz, (1, 2, 0))},
+        )
+
+    def test_does_not_mutate_snapshot_and_is_deterministic(self):
+        pkg = P("libz")
+        adv = Advisory("A1", pkg, (((1, 0, 0), (1, 2, 0)),), 75, 100, 0, None)
+        pkgs = {pkg: (1, 0, 0)}
+        fix_by = {"A1": 30}
+        dep = Deployment("d1", 3, frozenset({0}), pkgs, fix_by)
+        rels = [(1, 0, 0), (1, 1, 0), (1, 2, 0)]
+        snap = Snapshot([dep], {pkg: [adv]}, {pkg: rels})
+        r1 = plan(snap, 0, 1)
+        r2 = plan(snap, 0, 1)
+        self.assertEqual(r1, r2)
+        self.assertEqual(pkgs, {pkg: (1, 0, 0)})
+        self.assertEqual(fix_by, {"A1": 30})
+        self.assertEqual(rels, [(1, 0, 0), (1, 1, 0), (1, 2, 0)])
+
+    def test_at_most_one_per_deployment_package(self):
+        pkg = P("libz")
+        a1 = Advisory("A1", pkg, (((1, 0, 0), (1, 1, 0)),), 90, 100, 0, None)
+        a2 = Advisory("A2", pkg, (((1, 0, 0), (1, 2, 0)),), 80, 100, 0, None)
+        dep = Deployment("d1", 4, frozenset({0}), {pkg: (1, 0, 0)}, {"A1": 7, "A2": 30})
+        snap = Snapshot([dep], {pkg: [a1, a2]}, {pkg: [(1, 0, 0), (1, 1, 0), (1, 2, 0)]})
+        got = plan(snap, 0, 5)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0:2], ("d1", pkg))
+
+    def test_multi_range_avoids_reopening(self):
+        pkg = P("libz")
+        adv = Advisory("A1", pkg, (((1, 0, 0), (1, 2, 0)), ((1, 4, 0), None)), 80, 100, 0, None)
+        dep = Deployment("d1", 4, frozenset({0}), {pkg: (1, 0, 0)}, {"A1": 30})
+        snap = Snapshot(
+            [dep],
+            {pkg: [adv]},
+            {pkg: [(1, 0, 0), (1, 2, 0), (1, 3, 0), (1, 4, 0), (1, 5, 0)]},
+        )
+        got = plan(snap, 0, 1)
+        self.assertEqual(len(got), 1)
+        self.assertIn(got[0][2], {(1, 2, 0), (1, 3, 0)})
+
+    def test_unfixed_plus_fixed_still_upgrades_to_close_fixed(self):
+        pkg = P("libz")
+        a_unfixed = Advisory("A1", pkg, (((1, 0, 0), None),), 95, 500, 0, None)
+        a_fixed = Advisory("A2", pkg, (((1, 0, 0), (1, 2, 0)),), 70, 100, 0, None)
+        dep = Deployment("d1", 5, frozenset({0}), {pkg: (1, 0, 0)}, {"A1": 7, "A2": 30})
+        snap = Snapshot(
+            [dep],
+            {pkg: [a_unfixed, a_fixed]},
+            {pkg: [(1, 0, 0), (1, 1, 0), (1, 2, 0)]},
+        )
+        got = plan(snap, 0, 1)
+        self.assertEqual(got, [("d1", pkg, (1, 2, 0))])
+
+    def test_shared_slots_across_non_plain_ecosystems_and_row98(self):
+        heron_z = P("libz", "heron")
+        plain_z = P("libz", "plain")
+        v10, v20 = parse("heron", "1.0"), parse("heron", "2.0")
+        p10, p20 = parse("plain", "1.0.0"), parse("plain", "2.0.0")
+        ah = Advisory("AH", heron_z, ((v10, v20),), 80, 100, 0, None)
+        ap = Advisory("AP", plain_z, ((p10, p20),), 90, 100, 0, None)
+        d1 = Deployment("d1", 5, frozenset({0}), {heron_z: v10}, {"AH": 30})
+        d2 = Deployment("d2", 1, frozenset({0}), {heron_z: v10}, {"AH": 30})
+        d3 = Deployment("d3", 1, frozenset({0}), {heron_z: v10}, {"AH": 30})
+        d4 = Deployment("d4", 3, frozenset({0}), {plain_z: p10}, {"AP": 30})
+        snap = Snapshot(
+            [d1, d2, d3, d4],
+            {heron_z: [ah], plain_z: [ap]},
+            {heron_z: [v10, v20], plain_z: [p10, p20]},
+        )
+        got = plan(snap, 0, 1)
+        self.assertEqual(set(got), {("d1", heron_z, v20), ("d2", heron_z, v20), ("d3", heron_z, v20)})
+
+    def test_free_shared_upgrade_coalesces_when_slots_full(self):
+        wren_z = P("libz", "wren")
+        v10 = parse("wren", "1.0.0")
+        v20 = parse("wren", "2.0.0")
+        v30 = parse("wren", "3.0.0")
+        # d1 needs 2.0 (a1) & 3.0 (a2); d2 only needs 2.0 (a1), while a3 makes 3.0 unappealing
+        # unless free or safe -> here 3.0 is safe for d2 too, just a_late only hurts 2.0 on d1
+        a1 = Advisory("A1", wren_z, ((v10, v20),), 90, 100, 0, None)
+        a2 = Advisory("A2", wren_z, ((v10, v30),), 80, 100, 0, None)
+        # d3 also has a2 (but on 2.0, so chooses 3.0), while d2 only has a1 open at v10 -> chooses 2.0
+        # wait: with slots=1, group (wren_z, 3.0) for d1+d3 wins, and d2 joins 3.0 for 0 extra slots!
+        d1 = Deployment("d1", 5, frozenset({0}), {wren_z: v10}, {"A1": 7, "A2": 7})
+        d3 = Deployment("d3", 5, frozenset({0}), {wren_z: v20}, {"A2": 7})
+        d2 = Deployment("d2", 1, frozenset({0}), {wren_z: v10}, {"A1": 30})
+        a_only_20 = Advisory("A3", wren_z, ((v20, v30),), 50, 100, 0, None)
+        snap = Snapshot(
+            [d1, d2, d3],
+            {wren_z: [a1, a2, a_only_20]},
+            {wren_z: [v10, v20, v30]},
+        )
+        got = dict(((d, p), v) for d, p, v in plan(snap, 0, 1))
+        self.assertEqual(got[("d1", wren_z)], v30)
+        self.assertEqual(got[("d3", wren_z)], v30)
+        self.assertEqual(got[("d2", wren_z)], v30)
+
+    def test_max_volume_stage2_cpu_under_300ms(self):
+        pkgs = [P(f"lib{p:03d}", ECOSYSTEMS[p % 4]) for p in range(100)]
+        releases = {
+            pkg: [parse(pkg[0], f"1.0.{v}" if pkg[0] in ("plain", "wren") else f"1.{v}") for v in range(30)]
+            for pkg in pkgs
+        }
+        advisories = {
+            pkg: [
+                Advisory(
+                    f"ADV-{i:03d}-{k}",
+                    pkg,
+                    ((releases[pkg][0], releases[pkg][25]),),
+                    75,
+                    100,
+                    0,
+                    None,
+                )
+                for k in range(6)
+            ]
+            for i, pkg in enumerate(pkgs)
+        }
+        deployments = []
+        for d in range(300):
+            dep_pkgs = {pkgs[(d + p) % 100]: releases[pkgs[(d + p) % 100]][5] for p in range(30)}
+            fix_by = {
+                f"ADV-{(d + p) % 100:03d}-{k}": 30
+                for p in range(30)
+                for k in range(6)
+            }
+            deployments.append(Deployment(f"d{d:03d}", (d % 5) + 1, frozenset(range(7)), dep_pkgs, fix_by))
+        snap = Snapshot(deployments, advisories, releases)
+        t0 = time.process_time()
+        got = plan(snap, 10, 36)
+        dt = time.process_time() - t0
+        self.assertGreaterEqual(len(got), 36)
+        self.assertLess(dt, 0.3)
+
+    def test_skewed_2900_releases_single_package_under_300ms(self):
+        hot = P("lib000", "wren")
+        releases = {hot: [parse("wren", f"1.0.{v}") for v in range(2900)]}
+        for p in range(1, 100):
+            pk = P(f"lib{p:03d}", ECOSYSTEMS[p % 4])
+            releases[pk] = [parse(pk[0], "1.0.0" if pk[0] in ("plain", "wren") else "1.0")]
+        advisories = {
+            hot: [
+                Advisory(
+                    f"ADV-000-{k:03d}",
+                    hot,
+                    ((releases[hot][0], None if k % 5 == 0 else releases[hot][1500 + k * 2]),),
+                    50 + (k % 50),
+                    100,
+                    0,
+                    None,
+                )
+                for k in range(600)
+            ]
+        }
+        advisories[hot].append(
+            Advisory("ADV-LATE", hot, ((releases[hot][2890], None),), 90, 100, 0, None)
+        )
+        deployments = []
+        for d in range(300):
+            dep_pkgs = {hot: releases[hot][10]}
+            for p in range(1, 30):
+                pk = P(f"lib{p:03d}", ECOSYSTEMS[p % 4])
+                dep_pkgs[pk] = releases[pk][0]
+            fix_by = {f"ADV-000-{k:03d}": (5 if k < d else 30) for k in range(d, 600)}
+            deployments.append(Deployment(f"d{d:03d}", 3, frozenset(range(7)), dep_pkgs, fix_by))
+        snap = Snapshot(deployments, advisories, releases)
+        t0 = time.process_time()
+        got = plan(snap, 10, 100)
+        dt = time.process_time() - t0
+        self.assertGreaterEqual(len(got), 1)
+        self.assertLess(dt, 0.3)
+
+
+if __name__ == "__main__":
+    unittest.main()

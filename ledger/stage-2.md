@@ -58,3 +58,9 @@ All stage 1 rows (ledger/stage-1.md, 1-73) stay in force; "package" now means a 
 - POST /freezes: deployment_id is in the body, so its 404 is a state check (after key and stale_time); malformed id syntax is 422.
 - ecosystem="" as a query value is "any other value": 422. The dashboard omits the parameter for "every ecosystem".
 - The idempotency fingerprint is of the body as sent (no defaults filled in), so stage-1 keys still match.
+
+## Close (stage-2/ final at c1a5bf652494fa9a007bae31c39b8ce820b7e99b)
+- Verifier ACCEPT, all MUST rows pass: acceptance/reports/s2/c1a5bf6/verdict.md; isolated checks r2-s2-3: stages 1 and 2 pass, claimed stage 2.
+- Reviewer: static review of the service (rows 80-99, 101-109, 119), no defects. Lead: planner and dashboard accepted (code and screenshots).
+- Row 100: loss 55-64% below the stage 2 starting policy (seeds 1-3). Row 118: max 0.68 s with 50 plans at once.
+- The computer slept from about 17:30 to 21:08 during this stage; unfinished runs were repeated afterwards.
