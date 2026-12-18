@@ -404,6 +404,54 @@ class Stage3DependencyPlannerTests(unittest.TestCase):
         dt = time.process_time() - t0
         self.assertLess(dt, 0.3)
 
+    def test_lockstep_chains_all_upgrades_under_300ms(self):
+        eco = "plain"
+        cases = [
+            (6, 12, 8, 1),
+            (8, 30, 12, 1),
+            (10, 30, 20, 1),
+            (6, 12, 600, 100),
+            (4, 30, 1000, 300),
+        ]
+        for n_pkgs, n_vers, slots, n_deps in cases:
+            pkgs = [P(f"p{i}", eco) for i in range(n_pkgs)]
+            releases, requires = {}, {}
+            for i, p in enumerate(pkgs):
+                vers = [parse(eco, f"0.0.{k}") for k in range(n_vers)]
+                releases[p] = vers
+                if i > 0:
+                    prev = pkgs[i - 1]
+                    requires[p] = {
+                        vers[k]: (Requirement(prev, vers[k], vers[k + 1] if k + 1 < n_vers else None),)
+                        for k in range(n_vers)
+                    }
+            adv = Advisory("A0", pkgs[0], ((None, parse(eco, "0.0.1")),), 80, 500, 0, 0)
+            advisories = {pkgs[0]: [adv]}
+            deps = [
+                Deployment(f"d{d}", 5, frozenset({0}), {p: parse(eco, "0.0.0") for p in pkgs}, {"A0": 5})
+                for d in range(n_deps)
+            ]
+            snap = Snapshot(deps, advisories, releases, requires)
+            t0 = time.process_time()
+            ups = plan(snap, 0, slots)
+            dt = time.process_time() - t0
+            expected = min((slots // n_pkgs) * n_pkgs, n_pkgs * n_deps)
+            self.assertEqual(len(ups), expected, f"case {(n_pkgs, n_vers, slots, n_deps)}")
+            self.assertLess(dt, 0.3)
+            by_dep = {}
+            for did, pkg, ver in ups:
+                by_dep.setdefault(did, {})[pkg] = ver
+            for dep in deps:
+                du = by_dep.get(dep.deployment_id, {})
+                eff = {**dep.packages, **du}
+                for p, v in eff.items():
+                    for req in requires.get(p, {}).get(v, ()):
+                        qv = eff[req.package]
+                        self.assertTrue(
+                            (req.introduced is None or qv >= req.introduced)
+                            and (req.fixed is None or qv < req.fixed)
+                        )
+
 
 if __name__ == "__main__":
     unittest.main()
