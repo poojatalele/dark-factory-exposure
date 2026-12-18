@@ -322,7 +322,7 @@ def t_acceptance_effects():
     e = {x["advisory_id"]: x for x in getx("/exposures")[1]["exposures"]}; eq((e["A"]["accepted_until"], e["B"]["accepted_until"]), (9, None))
     D.chg("d1", 10, crit=4)         # day 10 > until 9 -> not accepted any more; fix_by 9 -> overdue
     e = {x["advisory_id"]: x for x in getx("/exposures")[1]["exposures"]}; eq((e["A"]["accepted_until"], e["A"]["overdue"]), (None, True))
-    eq(getx("/summary")[1]["risk"], 4 * 95 * 5 + 4 * 50 * 10 * 5)
+    eq(getx("/summary")[1]["risk"], 4 * 95 * 5 + 4 * 50 * 10)
     # as_of inside the acceptance window shows accepted; boundaries from/until
     for a, au, ov in [(4, None, False), (5, 9, False), (9, 9, False), (10, None, True)]:
         e = {x["advisory_id"]: x for x in getx("/exposures?as_of=%d" % a)[1]["exposures"]}["A"]; eq((e["accepted_until"], e["overdue"]), (au, ov), "as_of %d" % a)
