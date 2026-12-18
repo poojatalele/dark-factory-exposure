@@ -403,6 +403,13 @@
     color: var(--ok-text);
   }
 
+  .accepted-note {
+    display: block;
+    margin-top: 4px;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+  }
+
   .empty-state {
     padding: 28px 16px;
     text-align: center;
@@ -760,6 +767,12 @@
       badge.setAttribute("data-testid", "exposure-" + key + "-state");
       badge.textContent = state;
       stateCell.append(stateLabel, badge);
+      if (row.accepted_until !== null) {
+        const note = document.createElement("span");
+        note.className = "accepted-note";
+        note.textContent = "accepted until " + row.accepted_until;
+        stateCell.append(note);
+      }
 
       rowEl.append(idCell, pkgCell, verCell, dueCell, stateCell);
       return rowEl;
