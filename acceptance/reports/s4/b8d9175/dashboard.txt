@@ -1,0 +1,65 @@
+PASS rows 109: GET /dashboard 200 without token 
+PASS rows 109: desktop content type 
+PASS rows 110: desktop controls visible 
+PASS rows 116: desktop nothing of the fleet before open 
+PASS rows 111: desktop no error before open 
+PASS rows 111: desktop error for token '' 
+PASS rows 111: desktop error for token 'wrong' 
+PASS rows 111: desktop error for token 't1-tok' 
+PASS rows 111: desktop error for token 'feed-tok' 
+PASS rows 111: desktop error for token 'scan-tok' 
+PASS rows 111: desktop error for token 'tük€' 
+PASS rows 111: desktop error gone after ops token 
+PASS rows 113: desktop select options 
+PASS rows 112,114,115: desktop data matches API (all) 
+FAIL rows 186: desktop accepted row is marked, others not []
+PASS rows 117: desktop no horizontal page overflow 
+PASS rows 113,114: desktop filter plain 
+PASS rows 113,114: desktop filter wren 
+PASS rows 113,114: desktop filter heron 
+PASS rows 113,114: desktop filter crane 
+PASS rows 113,114: desktop filter all 
+PASS rows 110: desktop refresh keeps token+filter and rereads 
+PASS rows 111: desktop bad token after good one hides fleet 
+PASS rows 112,114: desktop empty fleet 
+PASS rows 117: desktop no console errors 
+PASS rows 109: desktop no other host 
+PASS rows 109: desktop requests only summary/exposures 
+PASS rows 117: desktop keyboard: Enter opens 
+PASS rows 117: desktop keyboard order and visible focus 
+PASS rows 117: desktop focus kept during loading 
+PASS rows 117: desktop network failure not called access denied 
+PASS rows 117: desktop form controls labelled 
+PASS rows 109: phone content type 
+PASS rows 110: phone controls visible 
+PASS rows 116: phone nothing of the fleet before open 
+PASS rows 111: phone no error before open 
+PASS rows 111: phone error for token '' 
+PASS rows 111: phone error for token 'wrong' 
+PASS rows 111: phone error for token 't1-tok' 
+PASS rows 111: phone error for token 'feed-tok' 
+PASS rows 111: phone error for token 'scan-tok' 
+PASS rows 111: phone error for token 'tük€' 
+PASS rows 111: phone error gone after ops token 
+PASS rows 113: phone select options 
+PASS rows 112,114,115: phone data matches API (all) 
+FAIL rows 186: phone accepted row is marked, others not []
+PASS rows 117: phone no horizontal page overflow 
+PASS rows 113,114: phone filter plain 
+PASS rows 113,114: phone filter wren 
+PASS rows 113,114: phone filter heron 
+PASS rows 113,114: phone filter crane 
+PASS rows 113,114: phone filter all 
+PASS rows 110: phone refresh keeps token+filter and rereads 
+PASS rows 111: phone bad token after good one hides fleet 
+PASS rows 112,114: phone empty fleet 
+PASS rows 117: phone no console errors 
+PASS rows 109: phone no other host 
+PASS rows 109: phone requests only summary/exposures 
+PASS rows 117: phone keyboard: Enter opens 
+PASS rows 117: phone keyboard order and visible focus 
+PASS rows 117: phone focus kept during loading 
+PASS rows 117: phone network failure not called access denied 
+PASS rows 117: phone form controls labelled 
+PASS rows 109: no external URL in the HTML 
+2 failed of 64

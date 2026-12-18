@@ -1,0 +1,2 @@
+skew3 lone plan 36 cpu med 0.702 max 0.742
+skew3 lone plan 36 wall med 0.702 max 0.742

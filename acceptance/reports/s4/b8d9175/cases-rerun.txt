@@ -1,0 +1,7 @@
+PASS rows 145,146,147          import_stage1_into_stage3
+     oracle with accepted: 637 upgrades checked
+PASS rows 136,137,138,178      plans_against_brute_force_with_accepted
+PASS rows 180,181              import_stage3_export
+PASS rows 180,181              import_stage2_into_stage4
+PASS rows 180,181              import_stage1_into_stage4
+0 failed

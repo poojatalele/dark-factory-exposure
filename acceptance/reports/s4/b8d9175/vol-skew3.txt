@@ -1,0 +1,57 @@
+open exposures at peak: 180000
+export bytes: 19269861
+load: (1.15673828125, 2.36669921875, 1.74267578125)
+kind                           n     med     p95     max
+accept                       360   0.000   0.000   0.004
+advisory                     600   0.003   0.005   0.006
+amend                         60   0.001   0.001   0.001
+as_of deep                    21   0.001   0.002   0.002
+as_of deployment              21   0.000   0.000   0.000
+as_of exposures               21   0.001   0.002   0.002
+as_of summary                 21   0.000   0.030   0.030
+as_of team                    21   0.001   0.002   0.002
+c/advisory                   100   0.165   0.752   0.880  FAIL
+c/change                     100   0.163   0.752   0.877  FAIL
+c/exposures 500              100   0.171   0.781   0.888  FAIL
+c/get deployment             100   0.180   0.750   0.877  FAIL
+c/health                     100   0.001   0.104   0.455
+c/plan                       100   0.188   0.780   0.883  FAIL
+c/release                    100   0.187   0.781   0.879  FAIL
+c/scan                       100   0.188   0.759   0.887  FAIL
+c/summary                    100   0.189   0.779   0.886  FAIL
+c/team exposures             100   0.164   0.753   0.902  FAIL
+c50/as_of mixed               50   0.396   0.706   0.763  FAIL
+c50/exposures 500             50   0.030   0.052   0.053
+c50/known mixed               50   0.385   0.753   0.820  FAIL
+c50/plan-distinct-days        50   0.816   0.838   0.841  FAIL
+change                        60   0.001   0.001   0.002
+dashboard                     24   0.000   0.000   0.000
+exploited                    200   0.002   0.003   0.007
+export                         8   0.123   0.168   0.168
+exposures 100                204   0.000   0.001   0.001
+exposures 500                 24   0.001   0.001   0.001
+exposures deep                24   0.001   0.002   0.002
+exposures dep                 24   0.000   0.001   0.001
+exposures ecosystem           96   0.001   0.015   0.018
+exposures team                24   0.001   0.002   0.002
+freeze                      1000   0.002   0.004   0.009
+get advisory                  24   0.000   0.000   0.000
+get deployment                24   0.000   0.000   0.000
+health                        24   0.000   0.000   0.000
+import                         6   0.987   1.001   1.001
+known exposures               21   0.001   0.002   0.002
+known summary                 21   0.000   0.033   0.033
+known team                    21   0.001   0.002   0.002
+late scan                    498   0.002   0.003   0.008
+plan 0                         1   0.025   0.025   0.025
+plan 1000                     90   0.601   0.644   0.668
+plan 36                       90   0.601   0.643   0.654
+release                     2998   0.004   0.006   0.014
+reset                          2   0.054   0.080   0.080
+scan                        2160   0.001   0.025   0.045
+summary                       25   0.000   0.024   0.025
+token                          9   0.001   0.001   0.001
+withdraw                      12   0.023   0.026   0.026
+yank                           3   0.002   0.002   0.002
+unexpected statuses: 0 []
+ROW 10: FAIL c/advisory, c/change, c/exposures 500, c/get deployment, c/plan, c/release, c/scan, c/summary, c/team exposures, c50/as_of mixed, c50/known mixed, c50/plan-distinct-days
