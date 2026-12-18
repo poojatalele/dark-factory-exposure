@@ -170,11 +170,13 @@ def acceptances():
 
 @case(178, 179, 137)
 def plans_skip_accepted():
-    base()
-    release("web", "1.0.0", day=2)
-    release("web", "2.0.0", day=2)
-    advisory("W", "web", "2.0.0", 10, day=2)
-    scan("d1", [("libz", "1.0.0"), ("web", "1.0.0")], 2)
+    reset(world([("d1", "t1", 3, ALL), ("d2", "t2", 2, ALL)]))
+    for p, v in (("libz", "1.0.0"), ("libz", "1.1.0"), ("web", "1.0.0"), ("web", "2.0.0")):
+        release(p, v, eco="plain")        # plain: every upgrade takes a slot of its own
+    advisory("A1", "libz", "1.1.0", 95, eco="plain")
+    advisory("W", "web", "2.0.0", 10, eco="plain")
+    scan("d1", [("libz", "1.0.0"), ("web", "1.0.0")], 2, "plain")
+    scan("d2", [("libz", "1.0.0")], 2, "plain")
     ok(accept("d1", "A1", 3, 2), 201)
     u = plan(3, 1)["upgrades"]
     eq(moves(u), [("d2", "libz", "1.1.0")], "d1/A1 accepted on day 3")
@@ -444,6 +446,10 @@ def import_older(url, stage):
     do("/deployments/d2/changes", "ops-tok", {"day": 30, "criticality": 5})
     s, _, data, _ = raw("GET", "/_test/export", base=url)
     eq(s, 200, "old export")
+    past = [(p, d) for d in (0, 3, 4, 20, 25, 29) for p in ("/exposures", "/summary",
+                                                           "/deployments/d1")]
+    past_before = [old("GET", f"{p}?as_of={d}", "ops-tok")[1] for p, d in past] \
+        if stage == 3 else []
     reads = ["/deployments/d1", "/deployments/d2", "/exposures", "/summary", "/advisories/A1"]
     before = {p: old("GET", p, "ops-tok")[1] for p in reads}
     reset()
@@ -469,7 +475,13 @@ def import_older(url, stage):
     for path in ("/exposures", "/summary"):
         refused(get(path, as_of=30, known=29), 422)
         ok(get(path, as_of=30, known=30), 200)
-    refused(get("/summary", as_of=29), 422, what="as_of floor")
+    if stage == 3:      # stage 3 kept history: the past stays readable, as it was
+        eq([neutral(get(p, as_of=d)[1]) for p, d in past], neutral(past_before), "past reads")
+        for as_of, known in ((10, 29), (29, 29)):
+            refused(get("/summary", as_of=as_of, known=known), 422, what=f"known={known} floor")
+        ok(get("/summary", as_of=10, known=30), 200)
+    else:
+        refused(get("/summary", as_of=29), 422, what="as_of floor")
     scan("d1", [("p", "3.0.0")], 45, extra.get("ecosystem", "plain"))
     refused(post("/deployments/d2/scans", "scan-tok", {"day": 29, "packages": []}), 409,
             "stale_time", "floor stays though within 14 days")
@@ -482,7 +494,8 @@ def import_older(url, stage):
             "stale_time", "floor survives re-export")
     if os.environ.get("CONTAINER"):
         restart()
-        refused(get("/summary", as_of=31, known=29), 422, what="floor survives restart")
+        refused(get("/summary", as_of=31 if stage < 3 else 10, known=29), 422,
+                what="floor survives restart")
 
 
 @case(180, 181)

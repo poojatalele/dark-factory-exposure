@@ -1,6 +1,8 @@
 """Functional acceptance cases. Numbers in @case are ledger rows (ledger/stage-1.md)."""
 import json
 
+import os
+
 from lib import (ALL, advisory, all_exposures, case, check, check_plan, eq, exposures, get, newkey,
                  ok, plan, post, raw, refused, release, req, reset, scan, world)
 
@@ -353,7 +355,9 @@ def days():
     release("p", "1.0.0", 10)
     refused(rel({"package": "p", "version": "1.0.1", "day": 9}), 409, "stale_time")
     refused(post("/plans", "ops-tok", {"day": 9, "slots": 1}), 409, "stale_time")
-    refused(post("/deployments/d1/scans", "scan-tok", {"day": 9, "packages": []}), 409, "stale_time")
+    if os.environ.get("STAGE") != "4":    # stage 4 takes scans up to 14 days late (row 169)
+        refused(post("/deployments/d1/scans", "scan-tok", {"day": 9, "packages": []}), 409,
+                "stale_time")
     refused(post("/deployments/d1/changes", "ops-tok", {"day": 9, "criticality": 1}), 409, "stale_time")
     refused(post("/tokens", "ops-tok", {"day": 9, "role": "feed", "token": "n"}), 409, "stale_time")
     refused(post("/advisories", "feed-tok", adv_body(day=9)), 409, "stale_time")
