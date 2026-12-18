@@ -237,6 +237,35 @@ def main():
             result(117, f"{label} keyboard order and visible focus",
                    {"dashboard-token", "dashboard-open", "dashboard-refresh"} <= set(order)
                    and not unfocused, f"order={order} no-focus-style={unfocused}")
+            # focus stays put while a read is in flight (row 117)
+            held = []
+            page.route("**/summary*", lambda route: held.append(route))
+            page.route("**/exposures*", lambda route: held.append(route))
+            kept = {}
+            for control in ("dashboard-refresh", "dashboard-open"):
+                page.focus(tid(control))
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(300)
+                kept[control] = page.evaluate("document.activeElement.dataset.testid || null")
+                for route in held:
+                    route.continue_()
+                held.clear()
+                page.wait_for_timeout(500)
+                for route in held:
+                    route.continue_()
+                held.clear()
+                page.wait_for_timeout(300)
+            page.unroute_all(behavior="ignoreErrors")
+            result(117, f"{label} focus kept during loading",
+                   all(k == v for k, v in kept.items()), kept)
+            page.route("**/summary*", lambda route: route.abort())
+            page.route("**/exposures*", lambda route: route.abort())
+            page.click(tid("dashboard-refresh"))
+            page.wait_for_timeout(500)
+            text = page.evaluate("document.body.innerText")
+            result(117, f"{label} network failure not called access denied",
+                   "access denied" not in text.lower(), "badge says access denied")
+            page.unroute_all(behavior="ignoreErrors")
             unlabelled = page.evaluate("""() => [...document.querySelectorAll('input,select,button')]
                 .filter(e => !(e.labels && e.labels.length) && !e.getAttribute('aria-label')
                  && !e.getAttribute('aria-labelledby') && !(e.tagName==='BUTTON' && e.textContent.trim()))
