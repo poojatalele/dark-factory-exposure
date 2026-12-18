@@ -5,7 +5,7 @@ raises before changing anything, or changes the state and returns (status, body)
 """
 from functools import partial
 
-from .burst import quick_plan
+from .burst import burst_plan
 from .errors import conflict, not_found
 from .planner import plan as choose_upgrades
 from .state import package_id
@@ -93,4 +93,4 @@ def make_plan(state, body, _ids, choose=choose_upgrades):
     return 201, {"plan": {"day": day, "slots": slots, "upgrades": upgrades}}
 
 
-make_burst_plan = partial(make_plan, choose=quick_plan)
+make_burst_plan = partial(make_plan, choose=burst_plan)
