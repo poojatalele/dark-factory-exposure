@@ -1,6 +1,7 @@
-"""Unit tests for stage-2/exposure/planner.py invariants and Stage 2 rules (96-99)."""
+"""Unit tests for stage-2/exposure/planner.py invariants, Stage 2 rules (96-99), and row 118 latency."""
 import os
 import sys
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -8,7 +9,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from exposure.planner import Advisory, Deployment, Snapshot, plan
-from exposure.versions import parse
+from exposure.versions import ECOSYSTEMS, parse
 
 
 def P(name: str, eco: str = "plain") -> tuple[str, str]:
@@ -42,7 +43,6 @@ class PlannerInvariantTests(unittest.TestCase):
             set(plan(snap, 1, 5)),
             {("d1", pz, (1, 2, 0)), ("d2", pz, (1, 2, 0))},
         )
-        # Day 2 is after freeze (0..1 inclusive), so d4 becomes eligible
         self.assertEqual(
             set(plan(snap, 2, 5)),
             {("d2", pz, (1, 2, 0)), ("d4", pz, (1, 2, 0))},
@@ -100,9 +100,6 @@ class PlannerInvariantTests(unittest.TestCase):
         self.assertEqual(got, [("d1", pkg, (1, 2, 0))])
 
     def test_shared_slots_across_non_plain_ecosystems_and_row98(self):
-        # heron libz -> 2.0 on d1, d2, d3 shares 1 slot even when a plain pkg has already taken slot 2?
-        # With slots=1: d1 (crit 5) upgrades heron libz to 2.0 (1 slot), then d2 & d3 (crit 1) STILL
-        # upgrade heron libz to 2.0 for 0 extra slots (row 98), while plain libz on d4 (1 slot) cannot fit.
         heron_z = P("libz", "heron")
         plain_z = P("libz", "plain")
         v10, v20 = parse("heron", "1.0"), parse("heron", "2.0")
@@ -120,6 +117,106 @@ class PlannerInvariantTests(unittest.TestCase):
         )
         got = plan(snap, 0, 1)
         self.assertEqual(set(got), {("d1", heron_z, v20), ("d2", heron_z, v20), ("d3", heron_z, v20)})
+
+    def test_free_shared_upgrade_coalesces_when_slots_full(self):
+        wren_z = P("libz", "wren")
+        v10 = parse("wren", "1.0.0")
+        v20 = parse("wren", "2.0.0")
+        v30 = parse("wren", "3.0.0")
+        # d1 needs 2.0 (a1) & 3.0 (a2); d2 only needs 2.0 (a1), while a3 makes 3.0 unappealing
+        # unless free or safe -> here 3.0 is safe for d2 too, just a_late only hurts 2.0 on d1
+        a1 = Advisory("A1", wren_z, ((v10, v20),), 90, 100, 0, None)
+        a2 = Advisory("A2", wren_z, ((v10, v30),), 80, 100, 0, None)
+        # d3 also has a2 (but on 2.0, so chooses 3.0), while d2 only has a1 open at v10 -> chooses 2.0
+        # wait: with slots=1, group (wren_z, 3.0) for d1+d3 wins, and d2 joins 3.0 for 0 extra slots!
+        d1 = Deployment("d1", 5, frozenset({0}), {wren_z: v10}, {"A1": 7, "A2": 7})
+        d3 = Deployment("d3", 5, frozenset({0}), {wren_z: v20}, {"A2": 7})
+        d2 = Deployment("d2", 1, frozenset({0}), {wren_z: v10}, {"A1": 30})
+        a_only_20 = Advisory("A3", wren_z, ((v20, v30),), 50, 100, 0, None)
+        snap = Snapshot(
+            [d1, d2, d3],
+            {wren_z: [a1, a2, a_only_20]},
+            {wren_z: [v10, v20, v30]},
+        )
+        got = dict(((d, p), v) for d, p, v in plan(snap, 0, 1))
+        self.assertEqual(got[("d1", wren_z)], v30)
+        self.assertEqual(got[("d3", wren_z)], v30)
+        self.assertEqual(got[("d2", wren_z)], v30)
+
+    def test_max_volume_stage2_cpu_under_300ms(self):
+        pkgs = [P(f"lib{p:03d}", ECOSYSTEMS[p % 4]) for p in range(100)]
+        releases = {
+            pkg: [parse(pkg[0], f"1.0.{v}" if pkg[0] in ("plain", "wren") else f"1.{v}") for v in range(30)]
+            for pkg in pkgs
+        }
+        advisories = {
+            pkg: [
+                Advisory(
+                    f"ADV-{i:03d}-{k}",
+                    pkg,
+                    ((releases[pkg][0], releases[pkg][25]),),
+                    75,
+                    100,
+                    0,
+                    None,
+                )
+                for k in range(6)
+            ]
+            for i, pkg in enumerate(pkgs)
+        }
+        deployments = []
+        for d in range(300):
+            dep_pkgs = {pkgs[(d + p) % 100]: releases[pkgs[(d + p) % 100]][5] for p in range(30)}
+            fix_by = {
+                f"ADV-{(d + p) % 100:03d}-{k}": 30
+                for p in range(30)
+                for k in range(6)
+            }
+            deployments.append(Deployment(f"d{d:03d}", (d % 5) + 1, frozenset(range(7)), dep_pkgs, fix_by))
+        snap = Snapshot(deployments, advisories, releases)
+        t0 = time.process_time()
+        got = plan(snap, 10, 36)
+        dt = time.process_time() - t0
+        self.assertGreaterEqual(len(got), 36)
+        self.assertLess(dt, 0.3)
+
+    def test_skewed_2900_releases_single_package_under_300ms(self):
+        hot = P("lib000", "wren")
+        releases = {hot: [parse("wren", f"1.0.{v}") for v in range(2900)]}
+        for p in range(1, 100):
+            pk = P(f"lib{p:03d}", ECOSYSTEMS[p % 4])
+            releases[pk] = [parse(pk[0], "1.0.0" if pk[0] in ("plain", "wren") else "1.0")]
+        advisories = {
+            hot: [
+                Advisory(
+                    f"ADV-000-{k:03d}",
+                    hot,
+                    ((releases[hot][0], None if k % 5 == 0 else releases[hot][1500 + k * 2]),),
+                    50 + (k % 50),
+                    100,
+                    0,
+                    None,
+                )
+                for k in range(600)
+            ]
+        }
+        advisories[hot].append(
+            Advisory("ADV-LATE", hot, ((releases[hot][2890], None),), 90, 100, 0, None)
+        )
+        deployments = []
+        for d in range(300):
+            dep_pkgs = {hot: releases[hot][10]}
+            for p in range(1, 30):
+                pk = P(f"lib{p:03d}", ECOSYSTEMS[p % 4])
+                dep_pkgs[pk] = releases[pk][0]
+            fix_by = {f"ADV-000-{k:03d}": (5 if k < d else 30) for k in range(d, 600)}
+            deployments.append(Deployment(f"d{d:03d}", 3, frozenset(range(7)), dep_pkgs, fix_by))
+        snap = Snapshot(deployments, advisories, releases)
+        t0 = time.process_time()
+        got = plan(snap, 10, 100)
+        dt = time.process_time() - t0
+        self.assertGreaterEqual(len(got), 1)
+        self.assertLess(dt, 0.3)
 
 
 if __name__ == "__main__":
