@@ -18,8 +18,11 @@ class Storage:
 
     def records(self) -> list:
         """All records as (kind, key, doc text), in a stable order."""
-        rows = self._db.execute("SELECT kind, key, doc FROM record ORDER BY kind, key")
-        return [(kind, json.loads(key), doc) for kind, key, doc in rows]
+        return [(kind, json.loads(key), doc) for kind, key, doc in self.rows()]
+
+    def rows(self) -> list:
+        """`records`, with each key still as the JSON string it is stored as."""
+        return self._db.execute("SELECT kind, key, doc FROM record ORDER BY kind, key").fetchall()
 
     def write(self, records, replace_all: bool = False) -> None:
         """Atomically insert or replace records, optionally dropping all others."""

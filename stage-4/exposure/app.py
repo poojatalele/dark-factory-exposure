@@ -100,7 +100,8 @@ class App:
             return 200, _DASHBOARD.read_text(encoding="utf-8")
         if (method, segments) == ("GET", ("_test", "export")):
             with self._lock:
-                return 200, export_document(self._storage.records())
+                rows = self._storage.rows()
+            return 200, export_document(rows)
         if (method, segments) == ("POST", ("_test", "reset")):
             return self._reset(request)
         if (method, segments) == ("POST", ("_test", "import")):

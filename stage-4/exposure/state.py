@@ -482,6 +482,9 @@ class State:
         day = self.highest_day if as_of is None else as_of
         # What an advisory contributes is the same on every deployment.
         advisories = {}
+        # Few exposures are accepted; look those up once, not every exposure.
+        accepted = {tuple(key.split("/")) for key in self.acceptances
+                    if self.accepted_until(*key.split("/"), day) is not None}
         total = overdue = exploited = risk = 0
         for deployment_id in self.deployment_ids:
             criticality, open_then = self._open_on(deployment_id, as_of, known)
@@ -496,7 +499,7 @@ class State:
                 if is_exploited:
                     exploited += 1
                     weight *= _EXPLOITED_FACTOR
-                if self.accepted_until(deployment_id, advisory_id, day) is not None:
+                if (deployment_id, advisory_id) in accepted:
                     continue
                 if day > opened + allowed:
                     overdue += 1

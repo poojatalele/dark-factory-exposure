@@ -5,7 +5,6 @@ reformat the JSON but not change what it says.
 """
 import hashlib
 import hmac
-import json
 
 from .errors import invalid
 from .jsonutil import canonical
@@ -20,11 +19,10 @@ def _sign(records_text: str) -> str:
     return hmac.new(_KEY, records_text.encode("ascii"), hashlib.sha256).hexdigest()
 
 
-def export_document(records) -> bytes:
-    """Build the document from stored records without re-reading their JSON."""
-    rows = ",".join(f"[{json.dumps(kind)},{json.dumps(key)},{doc}]"
-                    for kind, key, doc in records)
-    text = f"[{rows}]"
+def export_document(rows) -> bytes:
+    """Build the document from `Storage.rows`, without re-reading their JSON."""
+    listed = ",".join(f'["{kind}",{key},{doc}]' for kind, key, doc in rows)
+    text = f"[{listed}]"
     return (f'{{"format":"{_FORMAT}","signature":"{_sign(text)}",'
             f'"records":{text}}}').encode("ascii")
 
