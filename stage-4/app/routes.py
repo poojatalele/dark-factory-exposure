@@ -7,6 +7,7 @@ from . import handlers as h
 from .errors import ApiError
 
 ID = r"([^/]+)"
+LATE_SCAN_DAYS = 14
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,11 @@ class Route:
     validate: Optional[Callable] = None   # mutating routes only
     apply: Optional[Callable] = None      # mutating routes only
     read: Optional[Callable] = None       # read routes only
+    context: bool = False                 # validate needs (state, path params) too
+    late_window: int = 0                  # days below the highest day a request may be dated
+
+    def parse(self, body, state, params):
+        return self.validate(body, state, params) if self.context else self.validate(body)
 
     @property
     def mutating(self):
@@ -38,9 +44,15 @@ ROUTES = [
            apply=h.apply_advisory),
     _route("POST", r"/advisories/%s/exploited" % ID, ("feed",), ("advisory_id",),
            validate=h.validate_exploited, apply=h.apply_exploited),
+    _route("POST", r"/advisories/%s/amendments" % ID, ("feed",), ("advisory_id",),
+           validate=h.validate_amendment, apply=h.apply_amendment, context=True),
+    _route("POST", r"/advisories/%s/withdrawal" % ID, ("feed",), ("advisory_id",),
+           validate=h.validate_withdrawal, apply=h.apply_withdrawal),
+    _route("POST", r"/acceptances", ("team", "ops"), validate=h.validate_acceptance,
+           apply=h.apply_acceptance),
     _route("GET", r"/advisories/%s" % ID, ("ops",), ("advisory_id",), read=h.read_advisory),
     _route("POST", r"/deployments/%s/scans" % ID, ("scanner",), ("deployment_id",),
-           validate=h.validate_scan, apply=h.apply_scan),
+           validate=h.validate_scan, apply=h.apply_scan, late_window=LATE_SCAN_DAYS),
     _route("POST", r"/deployments/%s/changes" % ID, ("ops",), ("deployment_id",),
            validate=h.validate_change, apply=h.apply_change),
     _route("GET", r"/deployments/%s" % ID, ("team", "ops"), ("deployment_id",),

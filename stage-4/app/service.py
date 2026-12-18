@@ -10,8 +10,10 @@ from .errors import ApiError, invalid
 from .state import State
 from .validation import check_fields, idempotency_key_of, is_int, validate_reset
 
-EXPORT_FORMAT = "exposure-stage3-export/1"
+EXPORT_FORMAT = "exposure-stage4-export/1"
+STAGE3_EXPORT_FORMAT = "exposure-stage3-export/1"
 EARLIER_EXPORT_FORMATS = ("exposure-stage2-export/1", "exposure-stage1-export/1")
+FLOOR_NAMES = ("history_floor", "known_floor", "scan_floor")
 SUCCESS = (200, 201)
 
 
@@ -44,15 +46,23 @@ def execute(state, caller, route, path, params, key, body, args, recorded=None):
             raise ApiError(409, "idempotency_key_reuse", "key used with a different request")
         return status, payload, False
     try:
-        if args["day"] < state.highest_day:
+        if args["day"] < state.highest_day and not _may_be_late(state, route, args["day"]):
             raise ApiError(409, "stale_time", "day is lower than the highest accepted day")
         status, payload = route.apply(state, caller, params, args, recorded)
         state.highest_day = max(state.highest_day, args["day"])
+        state.record_accepted(args["day"])
     except ApiError as error:
         status, payload = error.status, error.payload()
     state.idempotency[(caller, key)] = (path, canonical(body), status, payload)
     state.revision += 1
     return status, payload, True
+
+
+def _may_be_late(state, route, day):
+    """Scans may be dated up to `late_window` days below the highest day, but not below what
+    an imported document already recorded."""
+    return day >= state.highest_day - route.late_window and day >= state.scan_floor \
+        and route.late_window > 0
 
 
 def replay(state, entry, strict):
@@ -70,7 +80,7 @@ def replay(state, entry, strict):
             _check_caller(state, route, caller)
             routes.resolve_path_ids(state, caller, params)
         body = entry["body"]
-        args = route.validate(body)
+        args = route.parse(body, state, params)
         recorded = entry["response"] if entry["status"] in SUCCESS and (legacy or not strict) \
             else None
         status, payload, is_new = execute(state, caller, route, entry["path"], params,
@@ -83,6 +93,8 @@ def replay(state, entry, strict):
         payload = entry["response"]
     if strict and (not is_new or status != entry["status"] or payload != entry["response"]):
         raise ValueError("journal entry does not reproduce")
+    if strict and "seq" in entry and (status not in SUCCESS or entry["seq"] != state.seq - 1):
+        raise ValueError("journal entry has a wrong sequence number")
 
 
 def _check_caller(state, route, caller):
@@ -93,14 +105,19 @@ def _check_caller(state, route, caller):
         raise ValueError("caller not allowed")
 
 
-def build_state(config, entries, history_floor=0, *, strict):
+def build_state(config, entries, floors, *, strict):
     state = State(config)
-    state.history_floor = history_floor
     state.verify_recorded_plans = strict
     for entry in entries:
         replay(state, entry, strict)
     state.verify_recorded_plans = False
+    state.history_floor, state.known_floor, state.scan_floor = (floors[name] for name in FLOOR_NAMES)
     return state
+
+
+def floors_of(state):
+    return {"history_floor": state.history_floor, "known_floor": state.known_floor,
+            "scan_floor": state.scan_floor}
 
 
 class RawResponse:
@@ -168,14 +185,17 @@ class Service:
 
     def _mutate(self, route, path, params, caller, headers, raw_body):
         body = parse_json_object(raw_body)
-        args = route.validate(body)
+        args = route.parse(body, self.state, params)
         key = idempotency_key_of(headers)
         state = self.state
         try:
             status, payload, is_new = execute(state, caller, route, path, params, key, body, args)
             if is_new:
-                self.store.append({"caller": caller, "method": "POST", "path": path, "key": key,
-                                   "body": body, "status": status, "response": payload})
+                entry = {"caller": caller, "method": "POST", "path": path, "key": key,
+                         "body": body, "status": status, "response": payload}
+                if status in SUCCESS:
+                    entry["seq"] = state.seq - 1
+                self.store.append(entry)
         except ApiError:
             raise
         except Exception:
@@ -188,9 +208,9 @@ class Service:
     def _test_endpoint(self, method, path, raw_body):
         if (method, path) == ("GET", "/_test/export"):
             with self.lock:
-                config, entries, floor = self.store.load()
-                return 200, {"format": EXPORT_FORMAT, "config": config, "journal": entries,
-                             "highest_day": self.state.highest_day, "history_floor": floor}
+                config, entries, floors = self.store.load()
+                return 200, dict(floors, format=EXPORT_FORMAT, config=config, journal=entries,
+                                 highest_day=self.state.highest_day)
         if (method, path) == ("POST", "/_test/reset"):
             config = validate_reset(parse_json_object(raw_body))
             with self.lock:
@@ -202,37 +222,51 @@ class Service:
         raise ApiError(404, "not_found", "no such endpoint")
 
     def _import(self, doc):
-        current = doc.get("format") == EXPORT_FORMAT
-        check_fields(doc, ("format", "config", "journal", "highest_day"),
-                     ("history_floor",) if current else ())
-        if (not current and doc["format"] not in EARLIER_EXPORT_FORMATS) \
-                or not isinstance(doc["journal"], list):
+        kind = doc.get("format")
+        optional = {EXPORT_FORMAT: FLOOR_NAMES, STAGE3_EXPORT_FORMAT: ("history_floor",)}
+        check_fields(doc, ("format", "config", "journal", "highest_day"), optional.get(kind, ()))
+        if (kind not in optional and kind not in EARLIER_EXPORT_FORMATS) \
+                or not isinstance(doc["journal"], list) or not is_int(doc["highest_day"]):
             raise invalid("not an export of this service")
         config = validate_reset(doc["config"])
-        # An export of an earlier stage has no history before its highest day.
-        floor = doc.get("history_floor", 0) if current else doc["highest_day"]
-        if not is_int(floor) or floor < 0:
-            raise invalid("bad history_floor")
+        floors = self._import_floors(kind, doc)
         journal = []
         for entry in doc["journal"]:
             check_fields(entry, ("caller", "method", "path", "key", "body", "status", "response"),
-                         ("legacy",))
+                         ("legacy", "seq"))
             if (not isinstance(entry["caller"], str) or not isinstance(entry["path"], str)
                     or entry["method"] != "POST" or not is_int(entry["status"])
                     or not isinstance(entry["body"], dict)
-                    or not isinstance(entry.get("legacy", True), bool)):
+                    or not isinstance(entry.get("legacy", True), bool)
+                    or not is_int(entry.get("seq", 0))):
                 raise invalid("malformed journal entry")
-            if not current:
+            if kind != EXPORT_FORMAT:
                 entry = dict(entry, legacy=True)
+                entry.pop("seq", None)
             journal.append(entry)
         try:
-            state = build_state(config, journal, floor, strict=True)
+            state = build_state(config, journal, floors, strict=True)
         except (ValueError, RecursionError) as error:
             raise invalid(str(error))
-        if not is_int(doc["highest_day"]) or state.highest_day != doc["highest_day"] \
-                or floor > state.highest_day:
+        if state.highest_day != doc["highest_day"] \
+                or max(floors.values()) > state.highest_day:
             raise invalid("highest_day does not match the journal")
         with self.lock:
-            self.store.replace(config, journal, floor)
+            self.store.replace(config, journal, floors)
             self.state = state
         return 204, None
+
+    @staticmethod
+    def _import_floors(kind, doc):
+        """What an imported document leaves unknown: its history before the floors, scans
+        and `known` readings below its highest day."""
+        if kind == EXPORT_FORMAT:
+            floors = {name: doc.get(name, 0) for name in FLOOR_NAMES}
+        else:
+            highest = doc["highest_day"]
+            floors = {"history_floor": doc.get("history_floor", highest)
+                      if kind == STAGE3_EXPORT_FORMAT else highest,
+                      "known_floor": highest, "scan_floor": highest}
+        if not all(is_int(value) and value >= 0 for value in floors.values()):
+            raise invalid("bad floor")
+        return floors
