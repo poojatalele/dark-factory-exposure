@@ -47,3 +47,8 @@ Base: stage-4/ is a copy of accepted stage-3 revision 1194cfb (repo commit 0bc52
 321 MUST Regression: all stage 1-3 MUST rows still pass (with new fields: `accepted_until` on exposures, `amended_day`/`withdrawn_day` on advisories); planner (rules 3/4, requires, slots) unchanged apart from 317; dashboard unchanged and passing; limits (1 s, 50 concurrent, max volume), SIGKILL durability, idempotency for the new endpoints (amendments, withdrawal, acceptances).
 322 MEASURE quarter loss <= stage-4 starting-policy reference (stage-3 policy, accepted exposures left off).
 323 MEASURE supplied harness, stage 4, isolated, passes.
+
+## Outcome (lead)
+- Stage 4 CLOSED at 57226f3 (stage-4/ tree unchanged since). Verifier ACCEPT: all MUST rows pass, isolated harness passes stages 1-4 (checks/final-s4-57226f3-1), own model matches for all (as_of, known) pairs.
+- Follow-up (SHOULD, not blocking): 50 concurrent as_of summary reads with 50 DIFFERENT as_of values at max volume measured 0.95-1.00 s on a busy machine (one uncached read ~10 ms, serialized). An identical burst takes 0.07 s. A cheaper uncached read (per-day snapshots) would add margin.
+- Reviewer seat was unavailable from stage 3 on; planner v3 and stage 4 were built by the builder, accepted by the verifier, spot-reviewed by the lead.
