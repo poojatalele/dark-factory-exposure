@@ -44,3 +44,9 @@ Rows of stages 1-3 (1-73, 80-119, 130-150) stay in force, except where a row bel
 - deployment_id of /acceptances is in the body: its 404 is a state check.
 - A late scan's day still may not be negative, and does not lower the highest day.
 - After a stage-1/2 import the same floors apply.
+
+## Reassignment: stage 4 planner (row 178), 23:14
+- Original owner: reviewer (item #11). Substitute: builder.
+- Base revision 82e383c. Reviewer's changes to stage-4/: none, committed or uncommitted (ledger/salvage-s4-planner.patch is empty). Builder starts from the last committed revision.
+- Why: no commit or message on the item since stage 4 opened (22:40), and none within 10 minutes of the reminder at 23:04.
+- Review and acceptance of the builder's planner change: lead (code) and verifier (tests).
