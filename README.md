@@ -1,23 +1,38 @@
-# Dark Factory: Exposure track
+# Dark Factory · Exposure
 
-Team: Pooja Talele, Kapil Jeswani, Gaurav Rozatkar
-Track: exposure. Stage reached: 4 of 4, and the shipped isolated checks pass on every stage.
+Exposure is a patch-planning service. It tracks what each deployment runs, identifies the published vulnerabilities it is exposed to, and recommends upgrades that fit its maintenance windows. The fleet dashboard is available from stage 2 onward.
 
-One human message started the run (23:42 CET, 17 Dec). Four Band Desktop seats then
-planned, built, reviewed and verified all four stages, and the lead posted the final
-report at 01:54. The run took 2 h 12 min.
+**Team** · Pooja Talele, Kapil Jeswani, and Gaurav Rozatkar  
+**Event** · [Starfield Labs × BAND Dark Factory Hackathon](https://starfieldlabs.ai/ai-hackathons/dark-factory-hackathon)
 
-## How to read this repository
+## What this repository records
 
-| Path | What it is |
+This repository contains the Dec 17–18 run. Four BAND Desktop seats planned, implemented, reviewed, and independently verified four cumulative stages. The recorded run took **2 h 12 min**, from the initial dispatch at 23:42 CET to the final report at 01:54 CET. The run reached stage 4 on the shipped isolated checks.
+
+During stage 3, the reviewer session ended and the room was silent for 45 minutes. A human prompted the lead to continue. The lead reassigned the planner to the builder, and the verifier independently checked the result. The [stage 3 ledger](ledger/stage-3.md#substitution-record) and [room export](room.json) record the intervention and recovery.
+
+## Run Exposure locally
+
+Build and start stage 4 with Docker from the repository root.
+
+```sh
+docker build -t exposure-s4 stage-4
+docker run --rm -e PORT=8080 -p 8080:8080 -v exposure-s4-data:/data exposure-s4
+```
+
+With the container running, check `http://localhost:8080/health` or open the [dashboard](http://localhost:8080/dashboard) in a browser. Use the stage-specific instructions to reproduce an earlier snapshot.
+
+[Stage 1](stage-1/RUN.md) · [Stage 2](stage-2/RUN.md) · [Stage 3](stage-3/RUN.md) · [Stage 4](stage-4/RUN.md)
+
+## Factory and evidence
+
+| Path | What to look for |
 |---|---|
-| `FACTORY.md` | The factory: seats, setup, design choices, costs, failures and how it catches a bad result |
-| `mandates/` | One mandate per seat: `lead`, `builder`, `reviewer` and `verifier` |
-| `stage-1/` … `stage-4/` | One complete, buildable service per stage, each with a `Dockerfile` and `RUN.md` |
-| `ledger/stage-N.md` | The lead's requirement ledger: every spec requirement, its owner, status and evidence, plus substitutions |
-| `acceptance/stage-N/` | The verifier's black-box acceptance cases, scripts and screenshots (stage 2 UI at 390 and 1280 px) |
-| `reviews/` | The reviewer's and lead's review checks (fuzz, volume and target tests) |
-| `room.json` | The full Band room, downloaded unchanged |
-| `usage.json` | Token usage of the Claude Code seats in this run (`harness usage`) |
+| [Factory guide](FACTORY.md) | Seat setup, review workflow, measured delivery time, model usage, and lessons from the run |
+| [Seat mandates](mandates/) | Standing instructions for the lead, builder, reviewer, and verifier |
+| [Requirement ledgers](ledger/) | Requirement ownership, acceptance evidence, and substitutions by stage |
+| [Acceptance evidence](acceptance/) | Black-box cases and measurements, including [phone and desktop dashboard screenshots](acceptance/stage-2/screenshots/) |
+| [Review evidence](reviews/) | Findings from the reviewer and lead |
+| [Room export](room.json) and [model usage](usage.json) | BAND handoffs, decisions, and Claude Code token usage |
 
-To run a stage, follow `stage-N/RUN.md` (`docker build` and `docker run` from the stage folder).
+The [official kickoff kit](https://github.com/band-ai/starfield-buildathon-2026) contains the Exposure specs, participant guide, and shipped harness. The [stage 4 ledger](ledger/stage-4.md#outcome-lead) records the first run’s 0.95–1.00 s burst at maximum volume against the 1 s response-time limit.
