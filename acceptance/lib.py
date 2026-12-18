@@ -6,12 +6,13 @@ import json
 import os
 import re
 import time
+import uuid
 import urllib.parse
 
 BASE = os.environ.get("BASE_URL", "http://127.0.0.1:18080")
 CASES = []          # (rows, name, function)
 _keys = itertools.count()
-RUN = f"{os.getpid()}-{int(time.time())}"
+RUN = uuid.uuid4().hex[:12]
 
 
 def case(*rows):
@@ -31,7 +32,7 @@ def check(cond, message):
 
 
 def eq(got, want, what=""):
-    check(got == want, f"{what}: got {json.dumps(got)[:400]} want {json.dumps(want)[:400]}")
+    check(got == want, f"{what}: got {repr(got)[:400]} want {repr(want)[:400]}")
 
 
 def raw(method, path, data=None, headers=None, timeout=15, base=None):
