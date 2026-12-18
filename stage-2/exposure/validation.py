@@ -1,23 +1,10 @@
 """Shapes of request bodies. Every failure is 422 validation_failed."""
 import re
-from functools import lru_cache
-
 from .errors import invalid
+from .versions import ECOSYSTEMS, parse
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
-_PART = r"(0|[1-9][0-9]{0,8})"
-_VERSION = re.compile(rf"{_PART}\.{_PART}\.{_PART}")
-
-
-@lru_cache(maxsize=None)
-def version_tuple(text: str) -> tuple:
-    """The comparable form of a version already known to be valid."""
-    return tuple(int(part) for part in text.split("."))
-
-
-def version_text(version: tuple) -> str:
-    return "%d.%d.%d" % version
 
 
 def is_id(value) -> bool:
@@ -55,8 +42,27 @@ def package_name(value) -> str:
     return _matching(value, _NAME, "package name")
 
 
-def version(value) -> str:
-    return _matching(value, _VERSION, "version")
+def ecosystem(value) -> str:
+    if value not in ECOSYSTEMS:
+        raise invalid("not an ecosystem")
+    return value
+
+
+def package(body: dict) -> dict:
+    """The package an object names; without an ecosystem it is in plain."""
+    return {"ecosystem": ecosystem(body.get("ecosystem", "plain")),
+            "package": package_name(body["package"])}
+
+
+def version(value, ecosystem_name: str) -> str:
+    """The text as written, if it is a version of the ecosystem."""
+    if isinstance(value, str):
+        try:
+            parse(ecosystem_name, value)
+            return value
+        except ValueError:
+            pass
+    raise invalid(f"not a {ecosystem_name} version")
 
 
 def token(value) -> str:
@@ -83,25 +89,30 @@ def day_of(body: dict) -> int:
 
 
 def release(value) -> dict:
-    body = fields(value, ("package", "version", "day"))
-    return {"package": package_name(body["package"]), "version": version(body["version"]),
-            "day": day_of(body)}
+    """The body of a release, and of a yank."""
+    body = fields(value, ("package", "version", "day"), ("ecosystem",))
+    named = package(body)
+    return {**named, "version": version(body["version"], named["ecosystem"]), "day": day_of(body)}
 
 
-def _range(value) -> dict:
+def _range(value, ecosystem_name: str) -> dict:
     body = fields(value, ("introduced", "fixed"))
-    bounds = {name: None if body[name] is None else version(body[name]) for name in body}
+    bounds = {name: None if body[name] is None else version(body[name], ecosystem_name)
+              for name in body}
     low, high = bounds["introduced"], bounds["fixed"]
-    if low is not None and high is not None and version_tuple(low) >= version_tuple(high):
+    if low is not None and high is not None and (
+            parse(ecosystem_name, low) >= parse(ecosystem_name, high)):
         raise invalid("introduced must be older than fixed")
     return bounds
 
 
 def advisory(value) -> dict:
-    body = fields(value, ("advisory_id", "package", "ranges", "severity", "likelihood", "day"))
-    return {"advisory_id": identifier(body["advisory_id"]),
-            "package": package_name(body["package"]),
-            "ranges": [_range(entry) for entry in items(body["ranges"], 1, 10)],
+    body = fields(value, ("advisory_id", "package", "ranges", "severity", "likelihood", "day"),
+                  ("ecosystem",))
+    named = package(body)
+    return {"advisory_id": identifier(body["advisory_id"]), **named,
+            "ranges": [_range(entry, named["ecosystem"])
+                       for entry in items(body["ranges"], 1, 10)],
             "severity": integer(body["severity"], 0, 100),
             "likelihood": integer(body["likelihood"], 0, 1000),
             "day": day_of(body)}
@@ -115,11 +126,12 @@ def scan(value) -> dict:
     body = fields(value, ("day", "packages"))
     packages = {}
     for entry in items(body["packages"]):
-        entry = fields(entry, ("package", "version"))
-        name = package_name(entry["package"])
-        if name in packages:
+        entry = fields(entry, ("package", "version"), ("ecosystem",))
+        named = package(entry)
+        key = (named["ecosystem"], named["package"])
+        if key in packages:
             raise invalid("a package is listed twice")
-        packages[name] = version(entry["version"])
+        packages[key] = version(entry["version"], named["ecosystem"])
     return {"day": day_of(body), "packages": packages}
 
 
@@ -153,6 +165,14 @@ def plan(value) -> dict:
     return {"day": day_of(body), "slots": integer(body["slots"], 0, 1000)}
 
 
+def freeze(value) -> dict:
+    body = fields(value, ("deployment_id", "from", "until", "day"))
+    day = day_of(body)
+    start = integer(body["from"], day)
+    return {"deployment_id": identifier(body["deployment_id"]), "from": start,
+            "until": integer(body["until"], start), "day": day}
+
+
 def reset(value) -> dict:
     body = fields(value, ("teams", "deployments", "feed_token", "scanner_token", "ops_token"))
     teams, deployments, tokens = {}, {}, {}
@@ -182,5 +202,5 @@ def reset(value) -> dict:
             "team_id": entry["team_id"],
             "criticality": integer(entry["criticality"], 1, 5),
             "windows": windows(entry["windows"]),
-            "packages": {}, "last_scan_day": None, "exposures": {}}
+            "packages": {}, "last_scan_day": None, "exposures": {}, "freezes": []}
     return {"teams": teams, "deployments": deployments, "tokens": tokens}

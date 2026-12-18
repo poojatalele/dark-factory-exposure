@@ -24,20 +24,25 @@ def create_server(app: App, port: int, host: str = "0.0.0.0") -> ThreadingHTTPSe
             if "transfer-encoding" in headers or not (length.isascii() and length.isdigit()):
                 self.close_connection = True
                 error = ApiError(422, "validation_failed", "send the body with Content-Length")
-                self._send(error.status, _error_bytes(error))
+                self._send_error(error)
                 return
             body = self.rfile.read(int(length))
             try:
-                status, answer = app.handle(Request(self.command, self.path, headers, body))
+                request = Request(self.command, self.path, headers, body)
+                status, content_type, answer = app.handle(request)
             except Exception:
                 logging.exception("request failed")
-                status, answer = 500, _error_bytes(ApiError(500, "internal_error"))
-            self._send(status, answer)
+                self._send_error(ApiError(500, "internal_error"))
+                return
+            self._send(status, answer, content_type)
 
-        def _send(self, status: int, answer: bytes):
+        def _send_error(self, error: ApiError):
+            self._send(error.status, canonical(error.body()).encode("ascii"))
+
+        def _send(self, status: int, answer: bytes, content_type: str = "application/json"):
             self.send_response(status)
             if status != 204:
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(answer)))
             self.end_headers()
             self.wfile.write(answer)
@@ -54,6 +59,3 @@ def _text(value: str) -> str:
     """Header bytes arrive as latin-1; clients send UTF-8."""
     return value.encode("latin-1").decode("utf-8", "replace")
 
-
-def _error_bytes(error: ApiError) -> bytes:
-    return canonical(error.body()).encode("ascii")

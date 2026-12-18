@@ -3,7 +3,8 @@
 The planner takes some tens of milliseconds at full volume, and requests are
 served one at a time, so a long queue of them would miss the response time.
 This plan obeys rules 3 and 4 of the specification but does not weigh risk: it
-serves deployments by criticality and stops as soon as the slots are filled.
+fills the slots serving deployments by criticality, then adds the upgrades that
+share a slot already taken.
 """
 from bisect import bisect_left
 from functools import lru_cache
@@ -25,6 +26,11 @@ def _newest_outside(releases, ranges):
     return releases[index] if index >= 0 else None
 
 
+def _outside(version, advisory) -> bool:
+    return all((low is not None and version < low) or (high is not None and version >= high)
+               for low, high in advisory.ranges)
+
+
 def quick_plan(snapshot: Snapshot, day: int, slots: int) -> list:
     """Up to `slots` upgrades as (deployment_id, package, version)."""
     by_id = {a.advisory_id: a for found in snapshot.advisories.values() for a in found}
@@ -40,21 +46,34 @@ def quick_plan(snapshot: Snapshot, day: int, slots: int) -> list:
         return _newest_outside(snapshot.releases.get(advisory.package, ()), advisory.ranges)
 
     upgrades = []
+    used, chosen = 0, {}  # slots taken; package -> versions already paid for
     for deployment in sorted(snapshot.deployments,
                              key=lambda d: (-d.criticality, d.deployment_id)):
-        if len(upgrades) >= slots:
-            break
-        if day % 7 not in deployment.windows:
+        if day % 7 not in deployment.windows or any(
+                start <= day <= until for start, until in deployment.frozen):
             continue
         open_by_package = {}
         for advisory_id in deployment.fix_by:
             open_by_package.setdefault(by_id[advisory_id].package, []).append(advisory_id)
         for package, open_ids in sorted(open_by_package.items()):
             running = deployment.packages[package]
+            shared = package[0] != "plain"
             # Prefer a release that opens nothing; else the newest that closes something.
             target = clear_of_all(package)
             if target is None or target <= running:
                 target = max(filter(None, map(closing, open_ids)), default=None)
-            if target is not None and target > running:
-                upgrades.append((deployment.deployment_id, package, target))
-    return upgrades[:slots]
+            if target is None or target <= running:
+                continue
+            paid = chosen.setdefault(package, set())
+            if not (shared and target in paid):
+                if used < slots:
+                    used += 1
+                    paid.add(target)
+                else:
+                    # Full: only a version that already has a slot is free.
+                    target = next((v for v in sorted(paid, reverse=True) if shared and v > running
+                                   and any(_outside(v, by_id[i]) for i in open_ids)), None)
+                    if target is None:
+                        continue
+            upgrades.append((deployment.deployment_id, package, target))
+    return upgrades

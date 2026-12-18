@@ -1,4 +1,6 @@
 """The service over HTTP: ordering of checks, exposures, retries, restart, transfer."""
+import hashlib
+import hmac
 import json
 import os
 import signal
@@ -89,7 +91,8 @@ class ServiceTest(unittest.TestCase):
         status, plan = self.call("POST", "/plans", "ops", {"day": 40, "slots": 5}, "p")
         self.assertEqual(status, 201)
         self.assertEqual(plan["plan"]["upgrades"],
-                         [{"deployment_id": "d1", "package": "libz", "version": "1.2.0"}])
+                         [{"deployment_id": "d1", "ecosystem": "plain", "package": "libz",
+                           "version": "1.2.0"}])
         self.assertEqual(self.call("GET", "/summary", "ops")[1]["risk"], 1125)
 
     def test_burst_of_plans_still_closes_exposures(self):
@@ -129,6 +132,64 @@ class ServiceTest(unittest.TestCase):
         release = {"package": "libz", "version": "1.0.0", "day": 0}
         self.assertEqual(self.call("POST", "/releases", "feed", release, "r0")[0], 401)
         self.assertEqual(self.call("POST", "/releases", "f2", release, "r0")[0], 201)
+
+    def post(self, token, path, body, key):
+        status, answer = self.call("POST", path, token, body, key)
+        return status, answer.get("error", {}).get("code", answer)
+
+    def test_ecosystems_shared_slots_yank_and_freeze(self):
+        for number, version in enumerate(("1.9", "2.0", "2.1")):
+            self.post("feed", "/releases", {"ecosystem": "heron", "package": "libz",
+                                            "version": version, "day": 0}, f"r{number}")
+        self.assertEqual(self.post("feed", "/releases", {
+            "ecosystem": "heron", "package": "libz", "version": "2.0.0", "day": 0}, "again"),
+            (409, "already_released"))
+        self.post("feed", "/advisories", {
+            "advisory_id": "A1", "ecosystem": "heron", "package": "libz", "severity": 95,
+            "likelihood": 1, "ranges": [{"introduced": None, "fixed": "2.0"}], "day": 0}, "a")
+        status, scanned = self.post("scan", "/deployments/d1/scans", {
+            "day": 1, "packages": [{"ecosystem": "heron", "package": "libz",
+                                    "version": "1.9.0"}]}, "s")
+        self.assertEqual((status, scanned["deployment"]["packages"][0]["version"]),
+                         (200, "1.9.0"))
+        yank = {"ecosystem": "heron", "package": "libz", "version": "2.0.0.0", "day": 1}
+        self.assertEqual(self.post("feed", "/yanks", yank, "y")[1]["yank"]["version"], "2.0")
+        self.assertEqual(self.post("feed", "/yanks", yank, "y2"), (409, "already_yanked"))
+        freeze = {"deployment_id": "d1", "from": 2, "until": 3, "day": 2}
+        self.assertEqual(self.post("team-two", "/freezes", freeze, "f"), (404, "not_found"))
+        self.assertEqual(self.post("team-one", "/freezes", freeze, "f")[0], 201)
+        frozen = self.post("ops", "/plans", {"day": 3, "slots": 5}, "p3")[1]
+        self.assertEqual(frozen["plan"]["upgrades"], [])
+        thawed = self.post("ops", "/plans", {"day": 4, "slots": 1}, "p4")[1]
+        self.assertEqual(thawed["plan"]["upgrades"][0]["version"], "2.1")
+        self.assertEqual(len(self.call("GET", "/exposures?ecosystem=heron", "ops")[1]
+                             ["exposures"]), 1)
+        self.assertEqual(self.call("GET", "/exposures?ecosystem=crane", "ops")[1]
+                         ["exposures"], [])
+        self.assertEqual(self.call("GET", "/exposures?ecosystem=", "ops")[0], 422)
+
+    def test_import_of_a_stage_1_export(self):
+        sys.path.insert(0, ROOT)
+        from exposure.jsonutil import canonical
+        from exposure.transfer import _KEY
+        release = {"package": "libz", "version": "1.0.0", "day": 2}
+        records = [
+            ["advisory", "A1", {"advisory_id": "A1", "package": "libz", "severity": 50,
+                                "likelihood": 1, "published_day": 2, "exploited_day": None,
+                                "ranges": [{"introduced": None, "fixed": "2.0.0"}]}],
+            ["deployment", "d1", {"team_id": "t1", "criticality": 3, "windows": [0],
+                                  "packages": {"libz": "1.0.0"}, "last_scan_day": 2,
+                                  "exposures": {"A1": {"opened_day": 2, "fix_by": 92}}}],
+            ["release", "libz", {"1.0.0": 2}],
+            ["team", "t1", {}],
+            ["token", "ops", {"caller": "ops", "current": True}],
+        ]
+        document = {"format": "exposure/1", "records": records, "signature": hmac.new(
+            _KEY, canonical(records).encode(), hashlib.sha256).hexdigest()}
+        self.assertEqual(self.call("POST", "/_test/import", None, document)[0], 204)
+        found = self.call("GET", "/exposures", "ops")[1]["exposures"][0]
+        self.assertEqual((found["ecosystem"], found["version"], found["fix_by"]),
+                         ("plain", release["version"], 92))
 
     def test_export_and_import(self):
         self.expose()

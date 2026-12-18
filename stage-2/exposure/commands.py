@@ -5,17 +5,37 @@ raises before changing anything, or changes the state and returns (status, body)
 """
 from functools import partial
 
-from . import validation
 from .burst import quick_plan
 from .errors import conflict, not_found
 from .planner import plan as choose_upgrades
+from .state import package_id
 
 
 def release(state, body, _ids):
-    if body["version"] in state.releases.get(body["package"], {}):
+    package = package_id(body["ecosystem"], body["package"])
+    if state.released_as(package, body["version"]) is not None:
         raise conflict("already_released")
-    state.add_release(body["package"], body["version"], body["day"])
+    state.add_release(package, body["version"], body["day"])
     return 201, {"release": body}
+
+
+def yank(state, body, _ids):
+    package = package_id(body["ecosystem"], body["package"])
+    released = state.released_as(package, body["version"])
+    if released is None:
+        raise conflict("unknown_release")
+    if state.is_yanked(package, released):
+        raise conflict("already_yanked")
+    state.yank(package, released, body["day"])
+    return 200, {"yank": {**body, "version": released}}
+
+
+def freeze(state, body, caller):
+    deployment = state.deployments.get(body["deployment_id"])
+    if deployment is None or caller not in ("ops", "team:" + deployment["team_id"]):
+        raise not_found("unknown deployment")
+    state.freeze(body["deployment_id"], body["from"], body["until"])
+    return 201, {"freeze": body}
 
 
 def publish(state, body, _ids):
@@ -35,10 +55,11 @@ def exploited(state, body, advisory_id):
 
 
 def scan(state, body, deployment_id):
-    for package, version in body["packages"].items():
-        if version not in state.releases.get(package, {}):
+    packages = {package_id(*key): version for key, version in body["packages"].items()}
+    for package, version in packages.items():
+        if state.released_as(package, version) is None:
             raise conflict("unknown_release")
-    state.scan(deployment_id, body["packages"], body["day"])
+    state.scan(deployment_id, packages, body["day"])
     return 200, {"deployment": state.deployment_view(deployment_id)}
 
 
@@ -65,9 +86,9 @@ def make_plan(state, body, _ids, choose=choose_upgrades):
     if str(day) in state.plans:
         raise conflict("already_planned")
     upgrades = [
-        {"deployment_id": deployment_id, "package": package,
-         "version": validation.version_text(version)}
-        for deployment_id, package, version in choose(state.snapshot(), day, slots)]
+        {"deployment_id": deployment_id, "ecosystem": ecosystem, "package": name,
+         "version": state.release_text(package_id(ecosystem, name), version)}
+        for deployment_id, (ecosystem, name), version in choose(state.snapshot(), day, slots)]
     state.add_plan(day, upgrades)
     return 201, {"plan": {"day": day, "slots": slots, "upgrades": upgrades}}
 

@@ -8,6 +8,7 @@ import hashlib
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import commands, validation
@@ -19,6 +20,10 @@ from .transfer import export_document, import_document
 # The planner can take over 100 ms at full volume, so it serves only a plan
 # request that has no other beside it; queued ones would miss the response time.
 _PLAN_QUEUE_LIMIT = 1
+
+_DASHBOARD = Path(__file__).parent / "static" / "dashboard.html"
+_JSON = "application/json"
+_HTML = "text/html; charset=utf-8"
 
 
 @dataclass
@@ -35,7 +40,7 @@ class Route:
     path: tuple           # None marks an id
     callers: tuple        # "team" stands for any team
     action: object
-    ids: str = None       # which table the path id names
+    ids: str = None       # what the action is given: the path id's table, or "caller"
     shape: object = None  # body validator of a state-changing request
 
 
@@ -54,6 +59,9 @@ class App:
             Route("POST", ("advisories", None, "exploited"), feed, commands.exploited,
                   ids="advisory", shape=validation.exploited),
             Route("GET", ("advisories", None), ops, self._advisory, ids="advisory"),
+            Route("POST", ("yanks",), feed, commands.yank, shape=validation.release),
+            Route("POST", ("freezes",), readers, commands.freeze, ids="caller",
+                  shape=validation.freeze),
             Route("POST", ("deployments", None, "scans"), scanner, commands.scan,
                   ids="deployment", shape=validation.scan),
             Route("POST", ("deployments", None, "changes"), ops, commands.change,
@@ -66,14 +74,16 @@ class App:
         ]
 
     def handle(self, request: Request):
-        """Answer a request with (status, body bytes)."""
+        """Answer a request with (status, content type, body bytes)."""
         try:
             status, body = self._dispatch(request)
         except ApiError as error:
             status, body = error.status, error.body()
         if body is None:
-            return status, b""
-        return status, body if isinstance(body, bytes) else canonical(body).encode("ascii")
+            return status, _JSON, b""
+        if isinstance(body, str):
+            return status, _HTML, body.encode("utf-8")
+        return status, _JSON, body if isinstance(body, bytes) else canonical(body).encode("ascii")
 
     def _dispatch(self, request: Request):
         url = urlsplit(request.target)
@@ -81,6 +91,8 @@ class App:
         method = request.method
         if (method, segments) == ("GET", ("health",)):
             return 200, {"status": "ok"}
+        if (method, segments) == ("GET", ("dashboard",)):
+            return 200, _DASHBOARD.read_text(encoding="utf-8")
         if (method, segments) == ("GET", ("_test", "export")):
             with self._lock:
                 return 200, export_document(self._storage.records())
@@ -135,6 +147,8 @@ class App:
     def _path_id(self, route: Route, segments: tuple, caller: str):
         if route.ids is None:
             return None
+        if route.ids == "caller":
+            return caller
         item = segments[1]
         if route.ids == "advisory":
             if item not in self._state.advisories:
@@ -209,13 +223,16 @@ class App:
             if not (text.isascii() and text.isdigit() and len(text) <= 9):
                 raise invalid("limit is an integer from 1 to 500")
             limit = validation.integer(int(text), 1, 500)
+        ecosystem = query.get("ecosystem", [None])[0]
+        if ecosystem is not None:
+            validation.ecosystem(ecosystem)
         after = None
         if "after" in query:
             after = tuple(query["after"][0].split("/"))
             if len(after) != 2 or not all(map(validation.is_id, after)):
                 raise invalid("after is <deployment_id>/<advisory_id>")
         team_id = caller[len("team:"):] if caller.startswith("team:") else None
-        found, more = self._state.exposures(team_id, deployment_id, after, limit)
+        found, more = self._state.exposures(team_id, deployment_id, ecosystem, after, limit)
         return 200, {"exposures": found, "has_more": more}
 
     # Test endpoints

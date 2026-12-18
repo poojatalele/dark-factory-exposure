@@ -8,7 +8,7 @@ from bisect import bisect_left
 
 from .jsonutil import canonical
 from .planner import Advisory, Deployment, Snapshot
-from .validation import version_tuple
+from .versions import parse
 
 _EXPLOITED_FACTOR = 10
 _OVERDUE_FACTOR = 5
@@ -22,12 +22,26 @@ def _fix_days(severity: int) -> int:
     return 90 if severity >= 40 else 180
 
 
-def _inside(version: str, ranges: list) -> bool:
-    value = version_tuple(version)
+def package_id(ecosystem: str, name: str) -> str:
+    """One string per package; these sort by ecosystem, then name."""
+    return f"{ecosystem}/{name}"
+
+
+def _package_of(advisory: dict) -> str:
+    return package_id(advisory["ecosystem"], advisory["package"])
+
+
+def _inside(version: str, advisory: dict) -> bool:
+    ecosystem = advisory["ecosystem"]
+    value = parse(ecosystem, version)
     return any(
-        (r["introduced"] is None or value >= version_tuple(r["introduced"]))
-        and (r["fixed"] is None or value < version_tuple(r["fixed"]))
-        for r in ranges)
+        (r["introduced"] is None or value >= parse(ecosystem, r["introduced"]))
+        and (r["fixed"] is None or value < parse(ecosystem, r["fixed"]))
+        for r in advisory["ranges"])
+
+
+def _bound(ecosystem: str, text):
+    return None if text is None else parse(ecosystem, text)
 
 
 class State:
@@ -36,7 +50,7 @@ class State:
         self.teams = {}
         self.deployments = {}
         self.tokens = {}      # token -> {"caller", "current"}; old tokens stay
-        self.releases = {}    # package -> {version: day}
+        self.releases = {}    # package id -> {version as released: {"day", "yanked"}}
         self.advisories = {}  # advisory_id -> advisory document
         self.plans = {}       # str(day) -> upgrades
         tables = self._tables()
@@ -48,7 +62,12 @@ class State:
         self.deployment_ids = sorted(self.deployments)
         self._by_package = {}
         for advisory in self.advisories.values():
-            self._by_package.setdefault(advisory["package"], {})[advisory["advisory_id"]] = advisory
+            self._index_advisory(advisory)
+        # package id -> {version key: version as released}
+        self._released = {
+            package: {parse(package.partition("/")[0], text): text for text in versions}
+            for package, versions in self.releases.items()}
+        self._order = {}      # deployment_id -> {ecosystem or None: exposed advisory ids}
         self._dirty = set()
         self._summary = None
         self._snapshot = None
@@ -76,6 +95,8 @@ class State:
     def _touch(self, kind: str, key: str) -> None:
         self._dirty.add((kind, key))
         self._summary = None
+        if kind == "deployment":
+            self._order.pop(key, None)
         if kind in ("deployment", "release", "advisory"):
             self._snapshot = None
 
@@ -87,36 +108,62 @@ class State:
             self._touch("highest_day", "")
 
     def add_release(self, package: str, version: str, day: int) -> None:
-        self.releases.setdefault(package, {})[version] = day
+        self.releases.setdefault(package, {})[version] = {"day": day, "yanked": None}
+        key = parse(package.partition("/")[0], version)
+        self._released.setdefault(package, {})[key] = version
         self._touch("release", package)
 
+    def yank(self, package: str, version: str, day: int) -> None:
+        self.releases[package][version]["yanked"] = day
+        self._touch("release", package)
+
+    def released_as(self, package: str, version: str):
+        """The text under which the same version was released, or None."""
+        key = parse(package.partition("/")[0], version)
+        return self._released.get(package, {}).get(key)
+
+    def release_text(self, package: str, key) -> str:
+        return self._released[package][key]
+
+    def is_yanked(self, package: str, version: str) -> bool:
+        return self.releases[package][version]["yanked"] is not None
+
     def add_advisory(self, advisory: dict) -> None:
-        advisory_id, package = advisory["advisory_id"], advisory["package"]
+        advisory_id, package = advisory["advisory_id"], _package_of(advisory)
         self.advisories[advisory_id] = advisory
-        self._by_package.setdefault(package, {})[advisory_id] = advisory
+        self._index_advisory(advisory)
         self._touch("advisory", advisory_id)
         for deployment_id, deployment in self.deployments.items():
             running = deployment["packages"].get(package)
-            if running is not None and _inside(running, advisory["ranges"]):
+            if running is not None and _inside(running, advisory):
                 self._open(deployment, advisory, advisory["published_day"])
                 self._touch("deployment", deployment_id)
+
+    def _index_advisory(self, advisory: dict) -> None:
+        found = self._by_package.setdefault(_package_of(advisory), {})
+        found[advisory["advisory_id"]] = advisory
 
     def mark_exploited(self, advisory_id: str, day: int) -> None:
         self.advisories[advisory_id]["exploited_day"] = day
         self._touch("advisory", advisory_id)
 
     def scan(self, deployment_id: str, packages: dict, day: int) -> None:
+        """`packages` maps package id to the version as the scan wrote it."""
         deployment = self.deployments[deployment_id]
         previous = deployment["exposures"]
         deployment.update(packages=packages, last_scan_day=day, exposures={})
         for package, version in packages.items():
             for advisory_id, advisory in self._by_package.get(package, {}).items():
-                if not _inside(version, advisory["ranges"]):
+                if not _inside(version, advisory):
                     continue
                 if advisory_id in previous:
                     deployment["exposures"][advisory_id] = previous[advisory_id]
                 else:
                     self._open(deployment, advisory, day)
+        self._touch("deployment", deployment_id)
+
+    def freeze(self, deployment_id: str, start: int, until: int) -> None:
+        self.deployments[deployment_id]["freezes"].append([start, until])
         self._touch("deployment", deployment_id)
 
     def change(self, deployment_id: str, values: dict) -> None:
@@ -152,11 +199,26 @@ class State:
                 "team_id": deployment["team_id"],
                 "criticality": deployment["criticality"],
                 "windows": deployment["windows"],
-                "packages": [{"package": name, "version": version}
-                             for name, version in sorted(deployment["packages"].items())],
+                "packages": [self._named(package, version=version)
+                             for package, version in sorted(deployment["packages"].items())],
                 "last_scan_day": deployment["last_scan_day"]}
 
-    def exposures(self, team_id, deployment_id, after, limit: int):
+    @staticmethod
+    def _named(package: str, **rest) -> dict:
+        ecosystem, _, name = package.partition("/")
+        return {"ecosystem": ecosystem, "package": name, **rest}
+
+    def _exposed(self, deployment_id: str, ecosystem) -> list:
+        """The deployment's advisory ids in order, of one ecosystem or of all."""
+        cached = self._order.setdefault(deployment_id, {})
+        if ecosystem not in cached:
+            cached[ecosystem] = sorted(
+                advisory_id
+                for advisory_id in self.deployments[deployment_id]["exposures"]
+                if ecosystem in (None, self.advisories[advisory_id]["ecosystem"]))
+        return cached[ecosystem]
+
+    def exposures(self, team_id, deployment_id, ecosystem, after, limit: int):
         """Up to `limit` open exposures in order, and whether more follow."""
         if deployment_id is not None:
             ids = [deployment_id]
@@ -165,10 +227,9 @@ class State:
         start = bisect_left(ids, after[0]) if after else 0
         found = []
         for current in ids[start:]:
-            deployment = self.deployments[current]
-            if team_id is not None and deployment["team_id"] != team_id:
+            if team_id is not None and self.deployments[current]["team_id"] != team_id:
                 continue
-            for advisory_id in sorted(deployment["exposures"]):
+            for advisory_id in self._exposed(current, ecosystem):
                 if after and (current, advisory_id) <= after:
                     continue
                 if len(found) == limit:
@@ -181,8 +242,8 @@ class State:
         exposure = deployment["exposures"][advisory_id]
         advisory = self.advisories[advisory_id]
         return {"deployment_id": deployment_id, "advisory_id": advisory_id,
-                "package": advisory["package"],
-                "version": deployment["packages"][advisory["package"]],
+                "ecosystem": advisory["ecosystem"], "package": advisory["package"],
+                "version": deployment["packages"][_package_of(advisory)],
                 "opened_day": exposure["opened_day"], "fix_by": exposure["fix_by"],
                 "exploited": advisory["exploited_day"] is not None,
                 "overdue": self.highest_day > exposure["fix_by"]}
@@ -215,24 +276,29 @@ class State:
         return self._snapshot
 
     def _build_snapshot(self) -> Snapshot:
+        keys = {package: tuple(package.split("/")) for package in
+                {*self.releases, *self._by_package}}
         deployments = [
             Deployment(
                 deployment_id=deployment_id,
                 criticality=d["criticality"],
                 windows=frozenset(d["windows"]),
-                packages={name: version_tuple(v) for name, v in d["packages"].items()},
-                fix_by={advisory_id: e["fix_by"] for advisory_id, e in d["exposures"].items()})
+                packages={keys[package]: parse(keys[package][0], version)
+                          for package, version in d["packages"].items()},
+                fix_by={advisory_id: e["fix_by"] for advisory_id, e in d["exposures"].items()},
+                frozen=tuple(tuple(span) for span in d["freezes"]))
             for deployment_id, d in ((i, self.deployments[i]) for i in self.deployment_ids)]
         advisories = {
-            package: [Advisory(
-                advisory_id=a["advisory_id"], package=package,
-                ranges=tuple(tuple(None if r[end] is None else version_tuple(r[end])
-                                   for end in ("introduced", "fixed"))
-                             for r in a["ranges"]),
+            keys[package]: [Advisory(
+                advisory_id=a["advisory_id"], package=keys[package],
+                ranges=tuple((_bound(a["ecosystem"], r["introduced"]),
+                              _bound(a["ecosystem"], r["fixed"])) for r in a["ranges"]),
                 severity=a["severity"], likelihood=a["likelihood"],
                 published_day=a["published_day"], exploited_day=a["exploited_day"])
                 for _, a in sorted(by_id.items())]
             for package, by_id in self._by_package.items()}
-        releases = {package: sorted(map(version_tuple, versions))
-                    for package, versions in self.releases.items()}
+        releases = {
+            keys[package]: sorted(key for key, text in released.items()
+                                  if not self.is_yanked(package, text))
+            for package, released in self._released.items()}
         return Snapshot(deployments=deployments, advisories=advisories, releases=releases)
