@@ -14,7 +14,7 @@ from .versions import parse
 
 _EXPLOITED_FACTOR = 10
 _OVERDUE_FACTOR = 5
-_CACHED_PAST_VIEWS = 20000
+_CACHED_PAST_VIEWS = 3000  # a past picture is some tens of kilobytes
 
 
 def _fix_days(severity: int) -> int:
