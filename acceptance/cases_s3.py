@@ -3,6 +3,7 @@ plan rules 3 and 4."""
 import itertools
 import os
 import random
+import time
 
 from cases_s2 import w2  # world_2: version order only
 from cases_state import export, imp, restart
@@ -430,3 +431,33 @@ def import_stage2_export():
 @case(145, 146, 147)
 def import_stage1_into_stage3():
     import_older(os.environ.get("S1_URL"), 1)
+
+
+@case(136, 137, 149)
+def lockstep_chains():
+    """Version 0.0.n of p_i requires p_{i-1} at exactly n, advisory on p0 below 0.0.1: closing
+    it moves the whole chain together."""
+    for pkgs, versions, slots, deps, want in ((6, 12, 8, 1, 6), (8, 30, 12, 1, 8),
+                                              (10, 30, 20, 1, 10), (4, 30, 1000, 300, 1000)):
+        names = [f"p{i}" for i in range(pkgs)]
+        ids = [f"d{i:03}" for i in range(deps)]
+        reset(world([(d, "t1", 3, ALL) for d in ids]))
+        for i, name in enumerate(names):
+            for n in range(versions):
+                release(name, f"0.0.{n}",
+                        [rq(names[i - 1], f"0.0.{n}", f"0.0.{n + 1}")] if i else None, eco="plain")
+        advisory("A", "p0", "0.0.1", eco="plain")
+        for d in ids:
+            scan(d, [(name, "0.0.0") for name in names], eco="plain")
+        began = time.time()
+        upgrades = plan(1, slots)
+        seconds = time.time() - began
+        upgrades = upgrades["upgrades"]
+        label = f"{pkgs} packages, {versions} releases, {slots} slots, {deps} deployments"
+        print(f"     {label}: {len(upgrades)} upgrades in {seconds:.3f}s", flush=True)
+        eq(len(upgrades), want, label)
+        check(seconds < 0.7, f"{label}: {seconds:.3f}s")
+        for d in {u["deployment_id"] for u in upgrades}:
+            mine = {u["package"]: u["version"] for u in upgrades if u["deployment_id"] == d}
+            eq((sorted(mine), len(set(mine.values()))), (sorted(names), 1),
+               f"{label}: {d} chain moves together")

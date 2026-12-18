@@ -21,3 +21,7 @@ Screenshots: no layout or clarity problem; long package names wrap in the table.
 
 Covers 5c38486 only. Uncommitted edits to stage-3/exposure/planner.py and depsolver.py were in the
 shared tree when this was written; they are not part of this verdict.
+
+Added after the lead's row 137 repro: lockstep chains (chain.txt). 6, 8 and 10 linked packages all move
+together, and 300 deployments use all 1000 slots; each plan takes under 0.01 s. PASS.
+Known limit recorded by the lead: a set search past 1000 branches reports "no set"; no case of mine reaches it.

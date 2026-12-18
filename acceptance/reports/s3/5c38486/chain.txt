@@ -1,0 +1,6 @@
+     6 packages, 12 releases, 8 slots, 1 deployments: 6 upgrades in 0.001s
+     8 packages, 30 releases, 12 slots, 1 deployments: 8 upgrades in 0.001s
+     10 packages, 30 releases, 20 slots, 1 deployments: 10 upgrades in 0.002s
+     4 packages, 30 releases, 1000 slots, 300 deployments: 1000 upgrades in 0.007s
+PASS rows 136,137,149          lockstep_chains
+0 failed
