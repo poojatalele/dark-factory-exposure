@@ -1,0 +1,10 @@
+PASS rows 136,137,138          spec_bundle_example
+     oracle: 2503 upgrades checked, 4400 candidate sets examined
+PASS rows 136,137,138          plans_against_brute_force
+PASS rows 136,137,149          lockstep_chains
+PASS rows 178,179,137          plans_skip_accepted
+     oracle with accepted: 2414 upgrades checked
+PASS rows 136,137,138,178      plans_against_brute_force_with_accepted
+     model: 1754 accepted requests compared
+PASS rows 165,166,167,168,170,171,172,175,177,182 random_sequences_against_model
+0 failed

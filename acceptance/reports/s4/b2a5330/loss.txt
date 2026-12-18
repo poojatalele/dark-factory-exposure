@@ -1,0 +1,4 @@
+standard seed 1: policy 266019955  service 117376831  change -55.9%  slowest 0.115s
+shared seed 1: policy 359249288  service 154406636  change -57.0%  slowest 0.111s
+staggered seed 1: policy 342080249  service 141697923  change -58.6%  slowest 0.107s
+interrupted seed 1: policy 379239963  service 180278478  change -52.5%  slowest 0.098s

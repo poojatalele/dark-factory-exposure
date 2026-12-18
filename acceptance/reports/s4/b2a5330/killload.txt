@@ -1,0 +1,4 @@
+kill after 0.5s: acked 1287 lost 0 [] 
+kill after 1.0s: acked 2137 lost 0 [] 
+kill after 2.0s: acked 3717 lost 0 [] 
+ROWS 11,12 kill under load: PASS
