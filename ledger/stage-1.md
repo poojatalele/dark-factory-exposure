@@ -101,3 +101,9 @@ Tags: MUST, SHOULD, MEASURE. Status is filled in at stage close.
 - "Same body" means equal parsed JSON.
 - POST /tokens with an unknown team: a state check (after key and stale_time), before token_taken.
 - Unknown route or method: 404 not_found. Unknown query parameters are ignored.
+
+## Close (stage-1/ final at 7101238024344711480ea8677bc2b32cea0fe6d4)
+- All MUST rows 1-72: pass. Verifier ACCEPT (acceptance/ cases, kill under load, max-volume latency, isolated run checks/r2-s1-4: 8/8, claimed stage 1). Reviewer ACCEPT (static review, all rows).
+- Row 10: 50 plan requests at once answer in 0.09-0.43 s (reviewer's figures).
+- Row 61: loss about 54% below the starting policy (seeds 1-8), 62% below at max volume.
+- Follow-up (SHOULD, row 73): exposure/burst.py is a second, simpler planner used when plan requests overlap; kept for latency margin.
