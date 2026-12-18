@@ -396,4 +396,4 @@ def t_cache_read_after_write():
     D.flag("A", 12, since=3); chk("flag")
     D.wd("A", 13); chk("withdraw")
     # reset invalidates
-    st(reset(deployments=D.deps), 204); eq(getx("/exposures?as_of=5")[1]["exposures"], []); eq(getx("/summary?as_of=5")[1]["open_exposures"], 0)
+    st(reset(deployments=D.deps), 204); eq(getx("/exposures?as_of=0")[1]["exposures"], []); eq(getx("/summary?as_of=0")[1]["open_exposures"], 0); eq(getx("/exposures")[1]["exposures"], [])
