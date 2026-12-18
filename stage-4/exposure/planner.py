@@ -53,6 +53,10 @@ class Deployment:
     packages: Mapping[PackageKey, Version]
     fix_by: Mapping[str, int]
     frozen: tuple[tuple[int, int], ...] = ()
+    # advisory_id -> highest `until` of the acceptances covering the plan day
+    accepted: Mapping[str, int] = field(default_factory=dict)
+    # planned upgrades of the package here that were not carried out
+    missed: Mapping[PackageKey, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
