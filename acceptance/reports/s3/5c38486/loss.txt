@@ -1,0 +1,12 @@
+shared seed 1: policy 323625810  service 124433772  change -61.6%  slowest 0.055s
+shared seed 2: policy 317930990  service 140478545  change -55.8%  slowest 0.068s
+shared seed 3: policy 249145729  service 73572777  change -70.5%  slowest 0.055s
+ROW 139: PASS broke 0 worse 0
+staggered seed 1: policy 316092810  service 109160781  change -65.5%  slowest 0.051s
+staggered seed 2: policy 302201889  service 124568677  change -58.8%  slowest 0.038s
+staggered seed 3: policy 229803563  service 68827744  change -70.0%  slowest 0.063s
+ROW 139: PASS broke 0 worse 0
+standard seed 1: policy 226395759  service 88545267  change -60.9%  slowest 0.055s
+standard seed 2: policy 188795925  service 83200027  change -55.9%  slowest 0.143s
+standard seed 3: policy 152185874  service 56077182  change -63.2%  slowest 0.050s
+ROW 139: PASS broke 0 worse 0

@@ -1,0 +1,5 @@
+plan 36 alone                n=1 med 0.160 p95 0.160 max 0.160 statuses [201]
+plan 1000 alone              n=1 med 0.148 p95 0.148 max 0.148 statuses [201]
+50 plans 36 slots            n=50 med 0.012 p95 0.015 max 0.016 statuses [201, 409]
+50 plans 1000 slots          n=50 med 0.168 p95 0.171 max 0.172 statuses [201, 409]
+50 as_of reads               n=50 med 0.217 p95 0.408 max 0.432 statuses [200]

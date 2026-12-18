@@ -145,7 +145,7 @@ def main():
     seeds = [int(a) for a in sys.argv[1:]] or [1, 2, 3]
     base = os.environ.get("BASE_URL", "http://127.0.0.1:18080")
     broke, worse = 0, 0
-    for profile in w3.PROFILES:
+    for profile in os.environ.get("PROFILES", " ".join(w3.PROFILES)).split():
         for seed in seeds:
             quarter = w3.make_quarter(seed, profile=profile)
             ref = w3.World(quarter, Reference()).play().loss

@@ -1,0 +1,13 @@
+export 27547876 bytes, 6s elapsed
+day 30: reset n=1 med 0.013 max 0.013; release n=200 med 0.001 max 0.001; advisory n=600 med 0.000 max 0.002; scan n=9000 med 0.005 max 0.025; as_of exposures n=4 med 0.001 max 0.008; as_of summary n=4 med 0.006 max 0.009; as_of deployment n=4 med 0.000 max 0.000; c50 past n=50 med 0.039 max 0.068; live summary n=1 med 0.004 max 0.004; plan n=1 med 0.033 max 0.033; export n=1 med 0.112 max 0.112
+export 53384572 bytes, 13s elapsed
+day 60: scan n=9000 med 0.004 max 0.023; as_of exposures n=4 med 0.002 max 0.020; as_of summary n=4 med 0.010 max 0.016; as_of deployment n=4 med 0.000 max 0.000; c50 past n=50 med 0.009 max 0.100; live summary n=1 med 0.004 max 0.004; plan n=1 med 0.026 max 0.026; export n=1 med 0.218 max 0.218
+export 79213061 bytes, 20s elapsed
+day 90: scan n=9000 med 0.005 max 0.022; as_of exposures n=4 med 0.001 max 0.021; as_of summary n=4 med 0.003 max 0.007; as_of deployment n=4 med 0.000 max 0.000; c50 past n=50 med 0.002 max 0.073; live summary n=1 med 0.004 max 0.004; plan n=1 med 0.026 max 0.026; export n=1 med 0.236 max 0.236
+export 105113446 bytes, 28s elapsed
+day 120: scan n=9000 med 0.005 max 0.021; as_of exposures n=4 med 0.002 max 0.032; as_of summary n=4 med 0.007 max 0.021; as_of deployment n=4 med 0.000 max 0.000; c50 past n=50 med 0.004 max 0.093; live summary n=1 med 0.004 max 0.004; plan n=1 med 0.025 max 0.025; export n=1 med 0.317 max 0.317
+export 131027208 bytes, 36s elapsed
+day 150: scan n=9000 med 0.005 max 0.027; as_of exposures n=4 med 0.002 max 0.040; as_of summary n=4 med 0.004 max 0.009; as_of deployment n=4 med 0.000 max 0.001; c50 past n=50 med 0.005 max 0.105; live summary n=1 med 0.004 max 0.004; plan n=1 med 0.039 max 0.039; export n=1 med 0.494 max 0.494
+export 156973364 bytes, 44s elapsed
+day 180: scan n=9000 med 0.005 max 0.029; as_of exposures n=4 med 0.002 max 0.052; as_of summary n=4 med 0.004 max 0.008; as_of deployment n=4 med 0.000 max 0.000; c50 past n=50 med 0.002 max 0.091; live summary n=1 med 0.004 max 0.004; plan n=1 med 0.026 max 0.026; export n=1 med 0.466 max 0.466
+day imported: import n=1 med 4.043 max 4.043; as_of after import n=1 med 0.020 max 0.020

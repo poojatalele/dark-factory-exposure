@@ -1,0 +1,49 @@
+open exposures at peak: 54000
+export bytes: 17159411
+load: (1.68310546875, 1.89599609375, 1.67041015625)
+kind                           n     med     p95     max
+advisory                     600   0.002   0.003   0.010
+as_of deep                    21   0.001   0.002   0.002
+as_of deployment              21   0.000   0.000   0.000
+as_of exposures               21   0.001   0.002   0.002
+as_of summary                 21   0.000   0.020   0.022
+as_of team                    21   0.001   0.002   0.002
+c/advisory                   100   0.073   0.233   0.276
+c/change                     100   0.071   0.240   0.275
+c/exposures 500              100   0.077   0.234   0.282
+c/get deployment             100   0.073   0.231   0.274
+c/health                     100   0.001   0.017   0.231
+c/plan                       100   0.079   0.242   0.286
+c/release                    100   0.079   0.231   0.275
+c/scan                       100   0.079   0.245   0.285
+c/summary                    100   0.079   0.243   0.284
+c/team exposures             100   0.071   0.234   0.275
+c50/as_of mixed               50   0.223   0.412   0.430
+c50/exposures 500             50   0.049   0.061   0.065
+c50/plan-distinct-days        50   0.194   0.199   0.200
+change                        60   0.001   0.001   0.005
+dashboard                     24   0.000   0.000   0.000
+exploited                    200   0.002   0.003   0.004
+export                         8   0.041   0.056   0.056
+exposures 100                 24   0.000   0.000   0.000
+exposures 500                 24   0.001   0.001   0.001
+exposures deep                24   0.001   0.001   0.001
+exposures dep                 24   0.000   0.000   0.001
+exposures ecosystem           96   0.001   0.002   0.002
+exposures team                24   0.001   0.001   0.001
+freeze                      1000   0.003   0.005   0.006
+get advisory                  24   0.000   0.000   0.000
+get deployment                24   0.000   0.000   0.000
+health                        24   0.000   0.000   0.000
+import                         6   0.534   0.570   0.570
+plan 0                         1   0.021   0.021   0.021
+plan 1000                     90   0.155   0.186   0.246
+plan 36                       90   0.157   0.187   0.212
+release                     3000   0.003   0.004   0.014
+reset                          2   0.031   0.050   0.050
+scan                        2160   0.001   0.005   0.011
+summary                       25   0.000   0.011   0.011
+token                          9   0.001   0.001   0.001
+yank                         100   0.003   0.004   0.007
+unexpected statuses: 0 []
+ROW 10: PASS

@@ -1,6 +1,7 @@
 """Rows 109-117 in a real browser (Chromium). usage: BASE_URL=... <venv python> dashboard.py <rev>
 Screenshots and notes go to reports/s2/<rev>/."""
 import pathlib
+import os
 import sys
 import urllib.parse
 
@@ -8,7 +9,7 @@ from playwright.sync_api import sync_playwright
 
 from lib import BASE, get, ok, post, raw, reset, world
 
-OUT = pathlib.Path(__file__).parent / "reports" / "s2" / (sys.argv[1] if len(sys.argv) > 1 else "dev")
+OUT = pathlib.Path(__file__).parent / "reports" / ("s" + os.environ.get("STAGE", "2")) / (sys.argv[1] if len(sys.argv) > 1 else "dev")
 ECOS = ["plain", "wren", "heron", "crane"]
 RESULTS = []
 
