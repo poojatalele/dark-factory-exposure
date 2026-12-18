@@ -1,0 +1,49 @@
+open exposures at peak: 54000
+export bytes: 17159411
+load: (1.896484375, 1.47705078125, 1.02734375)
+kind                           n     med     p95     max
+advisory                     600   0.003   0.004   0.007
+as_of deep                    21   0.001   0.002   0.003
+as_of deployment              21   0.000   0.000   0.001
+as_of exposures               21   0.001   0.002   0.002
+as_of summary                 21   0.000   0.027   0.027
+as_of team                    21   0.001   0.002   0.002
+c/advisory                   100   0.077   0.653   0.701  FAIL
+c/change                     100   0.075   0.652   0.693
+c/exposures 500              100   0.079   0.653   0.693
+c/get deployment             100   0.078   0.660   0.697
+c/health                     100   0.001   0.012   0.525
+c/plan                       100   0.081   0.660   0.698
+c/release                    100   0.080   0.660   0.698
+c/scan                       100   0.082   0.660   0.699
+c/summary                    100   0.082   0.660   0.697
+c/team exposures             100   0.076   0.653   0.693
+c50/as_of mixed               50   0.350   0.624   0.663
+c50/exposures 500             50   0.071   0.086   0.091
+c50/plan-distinct-days        50   0.518   0.523   1.221  FAIL
+change                        60   0.001   0.001   0.007
+dashboard                     24   0.000   0.000   0.000
+exploited                    200   0.003   0.004   0.005
+export                         8   0.042   0.060   0.060
+exposures 100                 24   0.000   0.000   0.000
+exposures 500                 24   0.001   0.001   0.001
+exposures deep                24   0.001   0.002   0.002
+exposures dep                 24   0.000   0.001   0.001
+exposures ecosystem           96   0.001   0.002   0.003
+exposures team                24   0.001   0.001   0.002
+freeze                      1000   0.003   0.005   0.007
+get advisory                  24   0.000   0.000   0.000
+get deployment                24   0.000   0.000   0.000
+health                        24   0.000   0.000   0.000
+import                         6   0.724   0.787   0.787
+plan 0                         1   0.026   0.026   0.026
+plan 1000                     90   0.514   0.588   0.623
+plan 36                       90   0.508   0.573   0.796  FAIL
+release                     3000   0.004   0.006   0.018
+reset                          2   0.035   0.058   0.058
+scan                        2160   0.001   0.006   0.008
+summary                       25   0.000   0.010   0.010
+token                          9   0.001   0.001   0.001
+yank                         100   0.003   0.004   0.007
+unexpected statuses: 0 []
+ROW 10: FAIL c/advisory, c50/plan-distinct-days, plan 36

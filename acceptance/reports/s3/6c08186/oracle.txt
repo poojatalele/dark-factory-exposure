@@ -1,0 +1,3 @@
+     oracle: 6086 upgrades checked, 12341 candidate sets examined
+PASS rows 136,137,138          plans_against_brute_force
+0 failed
