@@ -1,0 +1,4 @@
+PASS rows 136,137,138          plans_against_brute_force
+PASS rows 136,137,138,178      plans_against_brute_force_with_accepted
+PASS rows 165,166,167,168,170,171,172,175,177,182 random_sequences_against_model
+0 failed

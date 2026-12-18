@@ -1,0 +1,104 @@
+PASS rows 20,8                 health
+PASS rows 23,21                unknown_route_and_ids
+PASS rows 27                   missing_or_unknown_token
+PASS rows 28,29                permission_matrix
+PASS rows 30,54,56             team_scope
+PASS rows 25,26                reset_validation
+PASS rows 25,15                reset_replaces_all
+PASS rows 17,36,37             releases_and_versions
+PASS rows 17,2                 numeric_version_compare
+PASS rows 18,38,39,40          advisories_validation
+PASS rows 41,42,51             exploited_flag
+PASS rows 1,43,44,45,46        scans
+PASS rows 2,48,49              open_close_reopen
+PASS rows 6,50,52              fix_by_bands_and_overdue
+PASS rows 47,16                changes
+FAIL rows 7,13,14,15           days: : status 200 want 409 stale_time; body {'deployment': {'criticality': 3, 'deployment_id': 'd1', 'last_scan_day': 9, 'packages': [], 'team_id': 't1', 'windows': [0, 1, 2, 3, 4, 5, 6]}}
+PASS rows 22,21                malformed_bodies
+PASS rows 24                   error_order
+PASS rows 31,32,33,34,35       tokens
+PASS rows 19,53,55,57          exposure_paging
+PASS rows 55                   default_limit
+PASS rows 58,59,60,1,4         plans
+PASS rows 3,4,5                plan_rules_random
+PASS rows 62,63                summary
+PASS rows 64                   idempotency_key_validation
+PASS rows 65,66,67,68,12       idempotent_replay
+PASS rows 70,71                export_import
+PASS rows 72                   foreign_import
+PASS rows 11,69                kill_and_restart
+PASS rows 12,66                concurrent_retries_and_duplicates
+PASS rows 12,15                concurrent_distinct_writes
+PASS rows 3,4,5,12             plan_rules_in_bursts
+PASS rows 3,5,47               plans_follow_every_state_change
+PASS rows 80,81,82,85,88       version_syntax
+PASS rows 86,89,90,91,92,93,94,95 version_order
+PASS rows 80,82,83,86,87       same_version_and_text_kept
+PASS rows 84                   ecosystem_filter
+PASS rows 101,102,99           yanks
+PASS rows 103,104,105,99       freezes
+PASS rows 96,97,98             shared_slots
+PASS rows 97,98,99,105,12      plan_rules_random_s2
+PASS rows 108,11,106           export_import_restart_s2
+PASS rows 106,107              import_stage1_export
+PASS rows 130,131,132          requires_validation
+PASS rows 133,134,135          via_and_top_level
+PASS rows 136,137,138          spec_bundle_example
+     oracle: 526 upgrades checked, 739 candidate sets examined
+PASS rows 136,137,138          plans_against_brute_force
+PASS rows 141,142,143,144      reading_the_past
+PASS rows 140                  as_of_validation
+PASS rows 148,11               history_survives
+PASS rows 145,146,147          import_stage2_export
+PASS rows 145,146,147          import_stage1_into_stage3
+     6 packages, 12 releases, 8 slots, 1 deployments: 6 upgrades in 0.001s
+     8 packages, 30 releases, 12 slots, 1 deployments: 8 upgrades in 0.001s
+     10 packages, 30 releases, 20 slots, 1 deployments: 10 upgrades in 0.002s
+     4 packages, 30 releases, 1000 slots, 300 deployments: 1000 upgrades in 0.007s
+PASS rows 136,137,149          lockstep_chains
+PASS rows 160,161,162,163      amendments_and_withdrawals
+PASS rows 164                  late_flags
+PASS rows 169,170,171,172      late_scans_and_known
+PASS rows 173,174,175,176,177  acceptances
+FAIL rows 178,179,137          plans_skip_accepted: d1/A1 accepted on day 3: got [('d1', 'libz', '2.0.0'), ('d2', 'libz', '2.0.0')] want [('d2', 'libz', '1.1.0')]
+ERR  rows 136,137,138,178      plans_against_brute_force_with_accepted: RemoteDisconnected Remote end closed connection without response
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/http/client.py", line 1478, in getresponse
+    response.begin()
+  File "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/http/client.py", line 343, in begin
+    version, status, reason = self._read_status()
+                              ^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/http/client.py", line 312, in _read_status
+    raise RemoteDisconnected("Remote end closed connection without"
+http.client.RemoteDisconnected: Remote end closed connection without response
+ERR  rows 180,181              import_stage3_export: RemoteDisconnected Remote end closed connection without response
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/http/client.py", line 1478, in getresponse
+    response.begin()
+  File "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/http/client.py", line 343, in begin
+    version, status, reason = self._read_status()
+                              ^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/http/client.py", line 312, in _read_status
+    raise RemoteDisconnected("Remote end closed connection without"
+http.client.RemoteDisconnected: Remote end closed connection without response
+ERR  rows 180,181              import_stage2_into_stage4: RemoteDisconnected Remote end closed connection without response
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/http/client.py", line 1478, in getresponse
+    response.begin()
+  File "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/http/client.py", line 343, in begin
+    version, status, reason = self._read_status()
+                              ^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/http/client.py", line 312, in _read_status
+    raise RemoteDisconnected("Remote end closed connection without"
+http.client.RemoteDisconnected: Remote end closed connection without response
+ERR  rows 180,181              import_stage1_into_stage4: RemoteDisconnected Remote end closed connection without response
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/http/client.py", line 1478, in getresponse
+    response.begin()
+  File "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/http/client.py", line 343, in begin
+    version, status, reason = self._read_status()
+                              ^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/http/client.py", line 312, in _read_status
+    raise RemoteDisconnected("Remote end closed connection without"
+http.client.RemoteDisconnected: Remote end closed connection without response
+6 failed
