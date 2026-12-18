@@ -122,6 +122,43 @@ class PlannerInvariantTests(unittest.TestCase):
         self.assertEqual(len(got), 100)
         self.assertLess(dt, 0.3)
 
+    def test_skewed_2900_releases_single_package_under_300ms(self):
+        import time
+
+        releases = {"lib000": [(1, 0, v) for v in range(2900)]}
+        for p in range(1, 100):
+            releases[f"lib{p:03d}"] = [(1, 0, 0)]
+        advisories = {
+            "lib000": [
+                Advisory(
+                    f"ADV-000-{k:03d}",
+                    "lib000",
+                    (((1, 0, 0), None if k % 5 == 0 else (1, 0, 1500 + k * 2)),),
+                    50 + (k % 50),
+                    100,
+                    0,
+                    None,
+                )
+                for k in range(600)
+            ]
+        }
+        advisories["lib000"].append(
+            Advisory("ADV-LATE", "lib000", (((1, 0, 2890), None),), 90, 100, 0, None)
+        )
+        deployments = []
+        for d in range(300):
+            pkgs = {"lib000": (1, 0, 10)}
+            for p in range(1, 30):
+                pkgs[f"lib{p:03d}"] = (1, 0, 0)
+            fix_by = {f"ADV-000-{k:03d}": (5 if k < d else 30) for k in range(d, 600)}
+            deployments.append(Deployment(f"d{d:03d}", 3, frozenset(range(7)), pkgs, fix_by))
+        snap = Snapshot(deployments, advisories, releases)
+        t0 = time.process_time()
+        got = plan(snap, 10, 100)
+        dt = time.process_time() - t0
+        self.assertEqual(len(got), 100)
+        self.assertLess(dt, 0.3)
+
 
 if __name__ == "__main__":
     unittest.main()
