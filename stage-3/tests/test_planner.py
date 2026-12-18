@@ -1,5 +1,7 @@
-"""Unit tests for stage-2/exposure/planner.py invariants, Stage 2 rules (96-99), and row 118 latency."""
+"""Unit tests for stage-3/exposure/planner.py invariants, Stage 3 dependency rules (136-139), and row 149 latency."""
+import itertools
 import os
+import random
 import sys
 import time
 import unittest
@@ -8,7 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from exposure.planner import Advisory, Deployment, Snapshot, plan
+from exposure.planner import Advisory, Deployment, Requirement, Snapshot, plan
 from exposure.versions import ECOSYSTEMS, parse
 
 
@@ -216,6 +218,190 @@ class PlannerInvariantTests(unittest.TestCase):
         got = plan(snap, 10, 100)
         dt = time.process_time() - t0
         self.assertGreaterEqual(len(got), 1)
+        self.assertLess(dt, 0.3)
+
+
+class Stage3DependencyPlannerTests(unittest.TestCase):
+    def test_spec_example_coordinated_three_upgrade_bundle(self):
+        libz, api, worker = P("libz"), P("api"), P("worker")
+        v10, v11, v20 = (1, 0, 0), (1, 1, 0), (2, 0, 0)
+        adv = Advisory("A1", libz, ((None, v11),), 90, 500, 0, None)
+        dep = Deployment("d1", 5, frozenset({0}), {libz: v10, api: v10, worker: v10}, {"A1": 7})
+        releases = {libz: [v10, v11, v20], api: [v10, v20], worker: [v10, v20]}
+        requires = {
+            api: {v10: (Requirement(libz, None, v11),), v20: (Requirement(libz, v11, None),)},
+            worker: {v10: (Requirement(libz, None, v11),), v20: (Requirement(libz, v11, v20),)},
+        }
+        snap = Snapshot([dep], {libz: [adv]}, releases, requires)
+        self.assertEqual(plan(snap, 0, 2), [])
+        got = dict(((d, p), v) for d, p, v in plan(snap, 0, 3))
+        self.assertEqual(got, {("d1", libz): v11, ("d1", api): v20, ("d1", worker): v20})
+
+    def test_cycles_and_transitive_chain_repair(self):
+        a, b, c = P("a", "wren"), P("b", "wren"), P("c", "wren")
+        v1 = parse("wren", "1.0.0")
+        v2 = parse("wren", "2.0.0")
+        adv = Advisory("A1", c, ((v1, v2),), 80, 100, 0, None)
+        dep = Deployment("d1", 5, frozenset({0}), {a: v1, b: v1, c: v1}, {"A1": 7})
+        releases = {a: [v1, v2], b: [v1, v2], c: [v1, v2]}
+        requires = {
+            a: {v1: (Requirement(b, v1, v2),), v2: (Requirement(b, v2, None),)},
+            b: {v1: (Requirement(c, v1, v2), Requirement(a, v1, v2)),
+                v2: (Requirement(c, v2, None), Requirement(a, v2, None))},
+        }
+        snap = Snapshot([dep], {c: [adv]}, releases, requires)
+        self.assertEqual(plan(snap, 0, 2), [])
+        got = dict(((d, p), v) for d, p, v in plan(snap, 0, 3))
+        self.assertEqual(got, {("d1", a): v2, ("d1", b): v2, ("d1", c): v2})
+
+    def test_yanked_running_version_and_missing_dep_constraints(self):
+        libz, app, missing = P("libz"), P("app"), P("missing")
+        v10, v20, v30 = (1, 0, 0), (2, 0, 0), (3, 0, 0)
+        adv = Advisory("A1", libz, ((None, v20),), 90, 100, 0, None)
+        dep = Deployment("d1", 5, frozenset({0}), {libz: v10, app: v10}, {"A1": 7})
+        # app 1.0.0 is yanked (omitted from releases) and requires libz < 2.0.0;
+        # app 2.0.0 requires a package not running on d1; app 3.0.0 is clean.
+        releases = {libz: [v10, v20], app: [v30]}
+        requires = {
+            app: {
+                v10: (Requirement(libz, None, v20),),
+                v20: (Requirement(missing, v10, None),),
+                v30: (Requirement(libz, v20, None),),
+            }
+        }
+        # Also release libz 3.0.0 that requires missing -> must never be selected.
+        releases[libz].append(v30)
+        requires[libz] = {v30: (Requirement(missing, v10, None),)}
+        snap = Snapshot([dep], {libz: [adv]}, releases, requires)
+        got = dict(((d, p), v) for d, p, v in plan(snap, 0, 2))
+        self.assertEqual(got, {("d1", libz): v20, ("d1", app): v30})
+
+    def test_shared_slot_bundle_coalesces_and_respects_rule3(self):
+        api, libz, side = P("api", "wren"), P("libz", "wren"), P("side", "wren")
+        v1, v2 = parse("wren", "1.0.0"), parse("wren", "2.0.0")
+        adv = Advisory("A1", libz, ((v1, v2),), 80, 100, 0, None)
+        d1 = Deployment("d1", 5, frozenset({0}), {api: v1, libz: v1}, {"A1": 7})
+        d2 = Deployment("d2", 4, frozenset({0}), {api: v1, libz: v1}, {"A1": 7})
+        # d3 runs side 1.0.0 which pins libz < 2.0.0 and side has no upgrade -> d3 cannot join!
+        d3 = Deployment("d3", 5, frozenset({0}), {api: v1, libz: v1, side: v1}, {"A1": 7})
+        releases = {api: [v1, v2], libz: [v1, v2], side: [v1]}
+        requires = {
+            api: {v1: (Requirement(libz, v1, v2),), v2: (Requirement(libz, v2, None),)},
+            side: {v1: (Requirement(libz, v1, v2),)},
+        }
+        snap = Snapshot([d1, d2, d3], {libz: [adv]}, releases, requires)
+        got = set(plan(snap, 0, 2))
+        self.assertEqual(got, {("d1", api, v2), ("d1", libz, v2), ("d2", api, v2), ("d2", libz, v2)})
+
+    def test_brute_force_rule3_and_rule4_oracle(self):
+        def holds(ver, req: Requirement) -> bool:
+            if ver is None:
+                return False
+            return (req.introduced is None or ver >= req.introduced) and (
+                req.fixed is None or ver < req.fixed
+            )
+
+        def covered(ver, adv: Advisory) -> bool:
+            return any((lo is None or ver >= lo) and (hi is None or ver < hi) for lo, hi in adv.ranges)
+
+        def cost(ups) -> int:
+            return sum(1 for _, p, _ in ups if p[0] == "plain") + len(
+                {(p, v) for _, p, v in ups if p[0] != "plain"}
+            )
+
+        def dep_broken(snap: Snapshot, dep: Deployment, du: dict) -> bool:
+            eff = dict(dep.packages)
+            eff.update(du)
+            moved = set(du)
+            for p, v in eff.items():
+                for req in snap.requires.get(p, {}).get(v, ()):
+                    if (p in moved or req.package in moved) and not holds(eff.get(req.package), req):
+                        return True
+            return False
+
+        rng = random.Random(999)
+        for _ in range(100):
+            eco = rng.choice(["plain", "wren", "heron"])
+            pkgs = [P(f"p{i}", eco) for i in range(rng.randint(2, 4))]
+            releases, requires, advisories, all_advs = {}, {}, {}, []
+            for p in pkgs:
+                vers = [parse(eco, f"{k}.0.0") for k in range(1, rng.randint(3, 5))]
+                releases[p] = [v for v in vers if rng.random() > 0.15]
+                for v in vers:
+                    reqs = []
+                    for q in pkgs:
+                        if q != p and rng.random() < 0.45:
+                            lo = rng.choice([None] + vers[:2])
+                            hi = rng.choice([None] + vers[1:])
+                            if lo is not None and hi is not None and lo >= hi:
+                                hi = None
+                            reqs.append(Requirement(q, lo, hi))
+                    if reqs:
+                        requires.setdefault(p, {})[v] = tuple(reqs)
+                adv = Advisory(
+                    f"A-{p[1]}", p, ((None, rng.choice([None, vers[1], vers[-1]])),),
+                    rng.randint(20, 100), rng.randint(0, 1000), 0, 0 if rng.random() < 0.3 else None,
+                )
+                advisories[p] = [adv]
+                all_advs.append(adv)
+            deps = []
+            for d_i in range(rng.randint(1, 3)):
+                dp = {p: parse(eco, f"{rng.randint(1, 2)}.0.0") for p in pkgs if rng.random() < 0.85}
+                fb = {a.advisory_id: rng.randint(0, 10) for a in all_advs if a.package in dp and covered(dp[a.package], a)}
+                deps.append(Deployment(f"d{d_i}", rng.randint(1, 5), frozenset({2}), dp, fb))
+            snap = Snapshot(deps, advisories, releases, requires)
+            for slots in (0, 1, 2, 3, 5):
+                ups = plan(snap, 2, slots)
+                by_dep = {}
+                for did, pkg, ver in ups:
+                    self.assertNotIn(pkg, by_dep.get(did, {}))
+                    by_dep.setdefault(did, {})[pkg] = ver
+                self.assertLessEqual(cost(ups), slots)
+                for dep in deps:
+                    self.assertFalse(dep_broken(snap, dep, by_dep.get(dep.deployment_id, {})))
+                if cost(ups) < slots:
+                    for dep in deps:
+                        du = by_dep.get(dep.deployment_id, {})
+                        avail = [p for p in dep.packages if p not in du]
+                        opts = [[None] + [v for v in releases[p] if v > dep.packages[p]] for p in avail]
+                        for combo in itertools.product(*opts):
+                            extra = {p: v for p, v in zip(avail, combo) if v is not None}
+                            if not extra or cost(ups + [(dep.deployment_id, p, v) for p, v in extra.items()]) > slots:
+                                continue
+                            if not any(
+                                a.package in extra and not covered(extra[a.package], a)
+                                for aid in dep.fix_by for a in advisories.get(next(k for k in advisories if advisories[k][0].advisory_id == aid), [])
+                            ):
+                                continue
+                            merged = dict(du)
+                            merged.update(extra)
+                            self.assertTrue(dep_broken(snap, dep, merged))
+
+    def test_adversarial_30x35_dense_graph_under_300ms(self):
+        eco = "wren"
+        pkgs = [P(f"pkg{i:02d}", eco) for i in range(30)]
+        releases, requires = {}, {}
+        for i, p in enumerate(pkgs):
+            vers = [parse(eco, f"{k}.0.0") for k in range(1, 36)]
+            releases[p] = vers
+            for r_idx, v in enumerate(vers):
+                reqs = []
+                for off in (1, 2, 3, 5, 7):
+                    q = pkgs[(i + off) % 30]
+                    if r_idx < 30:
+                        reqs.append(Requirement(q, parse(eco, f"{(r_idx % 10) + 10}.0.0"), parse(eco, f"{(r_idx % 10) + 12}.0.0")))
+                    else:
+                        reqs.append(Requirement(q, parse(eco, "99.0.0" if i == 0 else "2.0.0"), None))
+                requires.setdefault(p, {})[v] = tuple(reqs)
+        advisories = {p: [Advisory(f"ADV-{i}", p, ((None, parse(eco, "35.0.0")),), 90, 900, 0, 0)] for i, p in enumerate(pkgs)}
+        deps = [
+            Deployment(f"d{d:03d}", 5, frozenset({0}), {p: parse(eco, "1.0.0") for p in pkgs}, {f"ADV-{i}": 5 for i in range(30)})
+            for d in range(100)
+        ]
+        snap = Snapshot(deps, advisories, releases, requires)
+        t0 = time.process_time()
+        plan(snap, 0, 36)
+        dt = time.process_time() - t0
         self.assertLess(dt, 0.3)
 
 
