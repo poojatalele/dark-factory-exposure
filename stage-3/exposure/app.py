@@ -207,11 +207,27 @@ class App:
     def _advisory(self, _caller, advisory_id, _query):
         return 200, {"advisory": self._state.advisories[advisory_id]}
 
-    def _deployment(self, _caller, deployment_id, _query):
-        return 200, {"deployment": self._state.deployment_view(deployment_id)}
+    def _deployment(self, _caller, deployment_id, query):
+        return 200, {"deployment": self._state.deployment_view(deployment_id, self._as_of(query))}
 
-    def _summary(self, _caller, _item, _query):
-        return 200, self._state.summary()
+    def _summary(self, _caller, _item, query):
+        return 200, self._state.summary(self._as_of(query))
+
+    def _as_of(self, query):
+        """The earlier day asked for, or None."""
+        if "as_of" not in query:
+            return None
+        text = query["as_of"][0]
+        refusal = invalid("as_of is a day from the first recorded one to the highest accepted")
+        if not (text.isascii() and text.isdigit()):
+            raise refusal
+        try:
+            day = int(text)
+        except ValueError:  # more digits than Python converts
+            raise refusal from None
+        if not self._state.floor <= day <= self._state.highest_day:
+            raise refusal
+        return day
 
     def _exposures(self, caller, _item, query):
         deployment_id = query.get("deployment_id", [None])[0]
@@ -232,7 +248,8 @@ class App:
             if len(after) != 2 or not all(map(validation.is_id, after)):
                 raise invalid("after is <deployment_id>/<advisory_id>")
         team_id = caller[len("team:"):] if caller.startswith("team:") else None
-        found, more = self._state.exposures(team_id, deployment_id, ecosystem, after, limit)
+        found, more = self._state.exposures(team_id, deployment_id, ecosystem, after, limit,
+                                            self._as_of(query))
         return 200, {"exposures": found, "has_more": more}
 
     # Test endpoints
@@ -244,10 +261,15 @@ class App:
         state.deployments.update(seed["deployments"])
         state.tokens = {secret: {"caller": caller, "current": True}
                         for secret, caller in seed["tokens"].items()}
+        state.deployment_ids = sorted(state.deployments)
+        state.adopt()
         return self._replace(list(state.records()))
 
     def _import(self, request: Request):
-        return self._replace(import_document(parse(request.body)))
+        records, from_earlier_stage = import_document(parse(request.body))
+        if from_earlier_stage:
+            records += State(records).adopt()
+        return self._replace(records)
 
     def _replace(self, records: list):
         with self._lock:

@@ -65,7 +65,7 @@ def scan(state, body, deployment_id):
 
 def change(state, body, deployment_id):
     values = {name: value for name, value in body.items() if name != "day"}
-    state.change(deployment_id, values)
+    state.change(deployment_id, values, body["day"])
     return 200, {"deployment": state.deployment_view(deployment_id)}
 
 

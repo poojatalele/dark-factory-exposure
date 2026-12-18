@@ -6,12 +6,15 @@ hands those records to storage. Stored responses are not kept in memory.
 import json
 from bisect import bisect_left
 
+from . import reach
+from .history import BEFORE_ALL_DAYS, History
 from .jsonutil import canonical
 from .planner import Advisory, Deployment, Requirement, Snapshot
 from .versions import parse
 
 _EXPLOITED_FACTOR = 10
 _OVERDUE_FACTOR = 5
+_CACHED_PAST_VIEWS = 20000
 
 
 def _fix_days(severity: int) -> int:
@@ -44,9 +47,15 @@ def _bound(ecosystem: str, text):
     return None if text is None else parse(ecosystem, text)
 
 
+def _exploited(advisory: dict, day: int) -> bool:
+    return advisory["exploited_day"] is not None and advisory["exploited_day"] <= day
+
+
 class State:
     def __init__(self, records=()):
         self.highest_day = 0
+        self.floor = 0        # the earliest day that can be read
+        self.history = History()
         self.teams = {}
         self.deployments = {}
         self.tokens = {}      # token -> {"caller", "current"}; old tokens stay
@@ -57,6 +66,8 @@ class State:
         for kind, key, doc in records:
             if kind == "highest_day":
                 self.highest_day = json.loads(doc)
+            elif kind == "floor":
+                self.floor = json.loads(doc)
             elif kind in tables:
                 tables[kind][key] = json.loads(doc)
         self.deployment_ids = sorted(self.deployments)
@@ -67,18 +78,22 @@ class State:
         self._released = {
             package: {parse(package.partition("/")[0], text): text for text in versions}
             for package, versions in self.releases.items()}
-        self._order = {}      # deployment_id -> {ecosystem or None: exposed advisory ids}
+        self.history.index()
+        self._views = {}      # deployment_id -> {key: derived view}
+        self._past_views = 0
         self._dirty = set()
-        self._summary = None
+        self._summaries = {}  # as_of or None -> summary
         self._snapshot = None
 
     def _tables(self) -> dict:
         return {"team": self.teams, "deployment": self.deployments, "token": self.tokens,
-                "release": self.releases, "advisory": self.advisories, "plan": self.plans}
+                "release": self.releases, "advisory": self.advisories, "plan": self.plans,
+                "past": self.history.entries}
 
     def records(self):
         """The whole state as records, for a reset."""
         yield "highest_day", "", canonical(self.highest_day)
+        yield "floor", "", canonical(self.floor)
         for kind, table in self._tables().items():
             for key, value in table.items():
                 yield kind, key, canonical(value)
@@ -94,13 +109,27 @@ class State:
 
     def _touch(self, kind: str, key: str) -> None:
         self._dirty.add((kind, key))
-        self._summary = None
+        self._summaries.clear()
         if kind == "deployment":
-            self._order.pop(key, None)
+            self._views.pop(key, None)
         if kind in ("deployment", "release", "advisory"):
             self._snapshot = None
 
     # Changes
+
+    def adopt(self) -> list:
+        """Start the history of a fleet that has none, from the state it is in.
+
+        Days before the highest accepted one were not recorded, so reading them
+        is refused from now on. Returns the records that were added.
+        """
+        self.floor = self.highest_day
+        records = [("floor", "", canonical(self.floor))]
+        for deployment_id, deployment in self.deployments.items():
+            if not self.history.knows(deployment_id):
+                key = self.history.record(deployment_id, BEFORE_ALL_DAYS, deployment)
+                records.append(("past", key, canonical(self.history.entries[key])))
+        return records
 
     def accept_day(self, day: int) -> None:
         if day > self.highest_day:
@@ -161,14 +190,22 @@ class State:
                     deployment["exposures"][advisory_id] = previous[advisory_id]
                 else:
                     self._open(deployment, advisory, day)
-        self._touch("deployment", deployment_id)
+        closed = [[advisory_id, exposure["opened_day"]]
+                  for advisory_id, exposure in previous.items()
+                  if advisory_id not in deployment["exposures"] and exposure["opened_day"] < day]
+        self._remember(deployment_id, day, closed)
 
     def freeze(self, deployment_id: str, start: int, until: int) -> None:
         self.deployments[deployment_id]["freezes"].append([start, until])
         self._touch("deployment", deployment_id)
 
-    def change(self, deployment_id: str, values: dict) -> None:
+    def change(self, deployment_id: str, values: dict, day: int) -> None:
         self.deployments[deployment_id].update(values)
+        self._remember(deployment_id, day)
+
+    def _remember(self, deployment_id: str, day: int, closed=()) -> None:
+        deployment = self.deployments[deployment_id]
+        self._touch("past", self.history.record(deployment_id, day, deployment, closed))
         self._touch("deployment", deployment_id)
 
     def set_token(self, caller: str, secret: str) -> None:
@@ -194,32 +231,67 @@ class State:
         record = self.tokens.get(secret)
         return record["caller"] if record and record["current"] else None
 
-    def deployment_view(self, deployment_id: str) -> dict:
+    def _view(self, deployment_id: str, key: tuple, build):
+        """A derived view of one deployment, kept until the deployment changes."""
+        views = self._views.setdefault(deployment_id, {})
+        if key not in views:
+            if self._past_views >= _CACHED_PAST_VIEWS:
+                self._views.clear()
+                self._past_views = 0
+                views = self._views.setdefault(deployment_id, {})
+            self._past_views += key[1] is not None
+            views[key] = build()
+        return views[key]
+
+    def _picture(self, deployment_id: str, as_of) -> dict:
+        """The deployment now, or as it stood at the end of day `as_of`."""
         deployment = self.deployments[deployment_id]
+        if as_of is None:
+            return deployment
+
+        def build():
+            entry, opened = self.history.at(deployment_id, as_of, deployment["exposures"])
+            exposures = {
+                advisory_id: {"opened_day": since, "fix_by": since + _fix_days(
+                    self.advisories[advisory_id]["severity"])}
+                for advisory_id, since in opened.items()}
+            return {**entry, "team_id": deployment["team_id"], "exposures": exposures}
+
+        return self._view(deployment_id, ("picture", as_of), build)
+
+    def deployment_view(self, deployment_id: str, as_of=None) -> dict:
+        picture = self._picture(deployment_id, as_of)
         return {"deployment_id": deployment_id,
-                "team_id": deployment["team_id"],
-                "criticality": deployment["criticality"],
-                "windows": deployment["windows"],
+                "team_id": picture["team_id"],
+                "criticality": picture["criticality"],
+                "windows": picture["windows"],
                 "packages": [self._named(package, version=version)
-                             for package, version in sorted(deployment["packages"].items())],
-                "last_scan_day": deployment["last_scan_day"]}
+                             for package, version in sorted(picture["packages"].items())],
+                "last_scan_day": picture["last_scan_day"]}
 
     @staticmethod
     def _named(package: str, **rest) -> dict:
         ecosystem, _, name = package.partition("/")
         return {"ecosystem": ecosystem, "package": name, **rest}
 
-    def _exposed(self, deployment_id: str, ecosystem) -> list:
+    def _exposed(self, deployment_id: str, as_of, ecosystem) -> list:
         """The deployment's advisory ids in order, of one ecosystem or of all."""
-        cached = self._order.setdefault(deployment_id, {})
-        if ecosystem not in cached:
-            cached[ecosystem] = sorted(
-                advisory_id
-                for advisory_id in self.deployments[deployment_id]["exposures"]
-                if ecosystem in (None, self.advisories[advisory_id]["ecosystem"]))
-        return cached[ecosystem]
+        return self._view(deployment_id, ("order", as_of, ecosystem), lambda: sorted(
+            advisory_id for advisory_id in self._picture(deployment_id, as_of)["exposures"]
+            if ecosystem in (None, self.advisories[advisory_id]["ecosystem"])))
 
-    def exposures(self, team_id, deployment_id, ecosystem, after, limit: int):
+    def _required(self, package: str, version: str) -> list:
+        """The package ids the running release of `package` requires."""
+        ecosystem = package.partition("/")[0]
+        release = self.releases[package][self.released_as(package, version)]
+        return [package_id(ecosystem, r["package"]) for r in release["requires"]]
+
+    def _via(self, deployment_id: str, as_of) -> dict:
+        return self._view(deployment_id, ("via", as_of), lambda: reach.via({
+            package: self._required(package, version)
+            for package, version in self._picture(deployment_id, as_of)["packages"].items()}))
+
+    def exposures(self, team_id, deployment_id, ecosystem, after, limit: int, as_of=None):
         """Up to `limit` open exposures in order, and whether more follow."""
         if deployment_id is not None:
             ids = [deployment_id]
@@ -230,45 +302,51 @@ class State:
         for current in ids[start:]:
             if team_id is not None and self.deployments[current]["team_id"] != team_id:
                 continue
-            for advisory_id in self._exposed(current, ecosystem):
+            for advisory_id in self._exposed(current, as_of, ecosystem):
                 if after and (current, advisory_id) <= after:
                     continue
                 if len(found) == limit:
                     return found, True
-                found.append(self._exposure_view(current, advisory_id))
+                found.append(self._exposure_view(current, advisory_id, as_of))
         return found, False
 
-    def _exposure_view(self, deployment_id: str, advisory_id: str) -> dict:
-        deployment = self.deployments[deployment_id]
-        exposure = deployment["exposures"][advisory_id]
+    def _exposure_view(self, deployment_id: str, advisory_id: str, as_of) -> dict:
+        picture = self._picture(deployment_id, as_of)
+        exposure = picture["exposures"][advisory_id]
         advisory = self.advisories[advisory_id]
+        day = self.highest_day if as_of is None else as_of
+        package = _package_of(advisory)
         return {"deployment_id": deployment_id, "advisory_id": advisory_id,
                 "ecosystem": advisory["ecosystem"], "package": advisory["package"],
-                "version": deployment["packages"][_package_of(advisory)],
+                "version": picture["packages"][package],
+                "via": self._via(deployment_id, as_of)[package],
                 "opened_day": exposure["opened_day"], "fix_by": exposure["fix_by"],
-                "exploited": advisory["exploited_day"] is not None,
-                "overdue": self.highest_day > exposure["fix_by"]}
+                "exploited": _exploited(advisory, day),
+                "overdue": day > exposure["fix_by"]}
 
-    def summary(self) -> dict:
-        if self._summary is None:
-            day = self.highest_day
-            total = overdue = exploited = risk = 0
-            for deployment in self.deployments.values():
-                for advisory_id, exposure in deployment["exposures"].items():
-                    advisory = self.advisories[advisory_id]
-                    weight = deployment["criticality"] * advisory["severity"]
-                    total += 1
-                    if advisory["exploited_day"] is not None:
-                        exploited += 1
-                        if advisory["exploited_day"] <= day:
-                            weight *= _EXPLOITED_FACTOR
-                    if day > exposure["fix_by"]:
-                        overdue += 1
-                        weight *= _OVERDUE_FACTOR
-                    risk += weight
-            self._summary = {"day": day, "open_exposures": total, "overdue": overdue,
-                             "exploited_open": exploited, "risk": risk}
-        return self._summary
+    def summary(self, as_of=None) -> dict:
+        if as_of not in self._summaries:
+            self._summaries[as_of] = self._summarise(as_of)
+        return self._summaries[as_of]
+
+    def _summarise(self, as_of) -> dict:
+        day = self.highest_day if as_of is None else as_of
+        total = overdue = exploited = risk = 0
+        for deployment_id in self.deployment_ids:
+            picture = self._picture(deployment_id, as_of)
+            for advisory_id, exposure in picture["exposures"].items():
+                advisory = self.advisories[advisory_id]
+                weight = picture["criticality"] * advisory["severity"]
+                total += 1
+                if _exploited(advisory, day):
+                    exploited += 1
+                    weight *= _EXPLOITED_FACTOR
+                if day > exposure["fix_by"]:
+                    overdue += 1
+                    weight *= _OVERDUE_FACTOR
+                risk += weight
+        return {"day": day, "open_exposures": total, "overdue": overdue,
+                "exploited_open": exploited, "risk": risk}
 
     def snapshot(self) -> Snapshot:
         """What the planner sees; kept until the fleet or the feed changes."""
