@@ -13,6 +13,7 @@ BASE = os.environ.get("BASE_URL", "http://127.0.0.1:18080")
 CASES = []          # (rows, name, function)
 STRIP = False       # stage-1 cases on a later service: ignore the added "ecosystem": "plain"
 STRIP_NEW = False   # earlier-stage cases on stage 3: ignore the added "requires": [] and "via"
+STRIP_S4 = False    # earlier-stage cases on stage 4: ignore the added advisory and exposure fields
 _keys = itertools.count()
 RUN = uuid.uuid4().hex[:12]
 
@@ -44,6 +45,10 @@ def _hook(obj):
         if obj.get("requires") == []:
             del obj["requires"]
         obj.pop("via", None)
+    if STRIP_S4:
+        for name in ("accepted_until", "amended_day", "withdrawn_day"):
+            if obj.get(name, 0) is None:
+                del obj[name]
     return obj
 
 
