@@ -31,7 +31,10 @@ def call(kind, method, path, token=None, body=None, data=None, expect=(200, 201,
         headers["Idempotency-Key"] = key or newkey()
     if body is not None:
         data = json.dumps(body).encode()
-    status, parsed, rawbody, seconds = raw(method, path, data, headers, 30)
+    try:
+        status, parsed, rawbody, seconds = raw(method, path, data, headers, 30)
+    except TimeoutError:        # no answer in 30 s: record it and carry on
+        status, parsed, rawbody, seconds = 0, None, b"timed out", 30.0
     TIMES[kind].append(seconds)
     if status not in expect:
         STATUS_BAD.append((kind, status, rawbody[:200]))

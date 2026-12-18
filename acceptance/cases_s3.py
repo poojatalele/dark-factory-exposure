@@ -192,6 +192,7 @@ def plans_against_brute_force():
         v_of = dict(zip(versions, {"plain": versions, "wren": versions,
                                    "heron": ["1.0", "1.1", "2.0", "3.0"],
                                    "crane": ["1.0-1", "1.1-1", "2.0-1", "3.0-1"]}[eco]))
+        v_of["9.0.0"] = {"heron": "9.0", "crane": "9.0-1"}.get(eco, "9.0.0")   # beyond every release
         names = ["a", "b", "c", "d", "e"][:rng.randint(2, 5)]
         deps = {f"d{i}": sorted(rng.sample(range(7), rng.randint(4, 7)))
                 for i in range(rng.randint(1, 3))}
@@ -206,7 +207,7 @@ def plans_against_brute_force():
                     if other != name and rng.random() < 0.3:
                         lo, hi = sorted(rng.sample(versions + ["9.0.0"], 2))
                         lo = None if rng.random() < 0.4 else v_of[lo]
-                        hi = None if rng.random() < 0.4 else v_of.get(hi, "9.0")
+                        hi = None if rng.random() < 0.4 else v_of[hi]
                         wanted.append(((eco, other), lo, hi))
                 release(name, v_of[v], [rq(o[1], a, b) for o, a, b in wanted], eco=eco)
                 releases[key].append(v_of[v])

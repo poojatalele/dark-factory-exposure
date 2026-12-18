@@ -1,0 +1,10 @@
+standard seed 1: policy 226395759  service 92227872  change -59.3%  slowest 0.024s
+standard seed 2: policy 188795925  service 87041745  change -53.9%  slowest 0.030s
+standard seed 3: policy 152185874  service 55454944  change -63.6%  slowest 0.020s
+shared seed 1: policy 323625810  service 125042471  change -61.4%  slowest 0.031s
+shared seed 2: policy 317930990  service 144906040  change -54.4%  slowest 0.038s
+shared seed 3: policy 249145729  service 73838887  change -70.4%  slowest 0.030s
+staggered seed 1: policy 316092810  service 113011247  change -64.2%  slowest 0.023s
+staggered seed 2: policy 302201889  service 128928538  change -57.3%  slowest 0.022s
+staggered seed 3: policy 229803563  service 69262845  change -69.9%  slowest 0.033s
+ROW 139: PASS broke 0 worse 0
