@@ -1,0 +1,161 @@
+"""Latency at the §2 maximum volume. Limit 1 s (reset/import 10 s); fails above 70%."""
+import json
+import os
+import random
+import statistics
+import sys
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+
+from lib import newkey, raw
+
+TIMES = defaultdict(list)
+STATUS_BAD = []
+
+
+def call(kind, method, path, token=None, body=None, data=None, expect=(200, 201, 204), key=None):
+    headers = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if method == "POST" and not path.startswith("/_test"):
+        headers["Idempotency-Key"] = key or newkey()
+    if body is not None:
+        data = json.dumps(body).encode()
+    status, parsed, rawbody, seconds = raw(method, path, data, headers, 30)
+    TIMES[kind].append(seconds)
+    if status not in expect:
+        STATUS_BAD.append((kind, status, rawbody[:200]))
+    return parsed, rawbody
+
+
+def main():
+    rng = random.Random(1)
+    teams = [{"team_id": f"t{i:02}", "token": f"tok{i:02}"} for i in range(20)]
+    deps = [{"deployment_id": f"d{i:03}", "team_id": f"t{i % 20:02}", "criticality": 1 + i % 5,
+             "windows": [0, 1, 2, 3, 4, 5, 6]} for i in range(300)]
+    body = {"teams": teams, "deployments": deps, "feed_token": "f", "scanner_token": "s",
+            "ops_token": "o"}
+    call("reset", "POST", "/_test/reset", body=body)
+    pkgs = [f"p{i:03}" for i in range(100)]
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda pv: call("release", "POST", "/releases", "f",
+                                      {"package": pv[0], "version": f"1.0.{pv[1]}", "day": 0}),
+                      [(p, v) for v in range(30) for p in pkgs]))
+
+        def adv(i):
+            ranges = [{"introduced": None, "fixed": f"1.0.{10 + i % 19}"}] + \
+                     [{"introduced": f"1.0.{j}", "fixed": f"1.0.{j + 1}"} for j in range(9)]
+            call("advisory", "POST", "/advisories", "f",
+                 {"advisory_id": f"A{i:04}", "package": pkgs[i % 100], "ranges": ranges,
+                  "severity": i % 101, "likelihood": i % 1001, "day": 0})
+
+        list(pool.map(adv, range(600)))
+
+        def scan_body(day):
+            return {"day": day, "packages": [{"package": p, "version": f"1.0.{rng.randrange(8)}"}
+                                             for p in rng.sample(pkgs, 30)]}
+
+        list(pool.map(lambda d: call("scan", "POST", f"/deployments/{d['deployment_id']}/scans",
+                                     "s", scan_body(0)), deps))
+        list(pool.map(lambda i: call("exploited", "POST", f"/advisories/A{i:04}/exploited", "f",
+                                     {"day": 0}), range(0, 200)))
+
+    def reads():
+        call("health", "GET", "/health")
+        call("get deployment", "GET", f"/deployments/d{rng.randrange(300):03}", "o")
+        call("get advisory", "GET", "/advisories/A0001", "o")
+        call("exposures 100", "GET", "/exposures", "o")
+        call("exposures 500", "GET", "/exposures?limit=500", "o")
+        call("exposures deep", "GET", "/exposures?limit=500&after=d250/A0000", "o")
+        call("exposures team", "GET", "/exposures?limit=500", "tok19")
+        call("exposures dep", "GET", "/exposures?deployment_id=d299", "o")
+        call("summary", "GET", "/summary", "o")
+
+    for _ in range(15):
+        reads()
+    summary, _ = call("summary", "GET", "/summary", "o")
+    print("open exposures at peak:", summary.get("open_exposures"))
+
+    # a full quarter of 180 days: plans, rescans, changes, tokens (fills the stored responses)
+    for day in range(1, 181):
+        plan, _ = call("plan 1000" if day % 2 else "plan 36", "POST", "/plans", "o",
+                       {"day": day, "slots": 1000 if day % 2 else 36})
+        if day % 3 == 0:
+            d = rng.randrange(300)
+            call("scan", "POST", f"/deployments/d{d:03}/scans", "s", scan_body(day))
+            call("change", "POST", f"/deployments/d{d:03}/changes", "o",
+                 {"day": day, "criticality": 5})
+        if day % 20 == 0:
+            call("token", "POST", "/tokens", "o",
+                 {"day": day, "role": "scanner", "token": "s"} if False else
+                 {"day": day, "team_id": "t00", "token": f"new{day}"})
+            reads()
+    call("plan 0", "POST", "/plans", "o", {"day": 181, "slots": 0})
+
+    for _ in range(5):
+        _, data = call("export", "GET", "/_test/export")
+        call("import", "POST", "/_test/import", data=data)
+    print("export bytes:", len(data))
+
+    # 50 in flight, many different requests at once
+    def mixed(i):
+        kind = i % 10
+        d = f"d{i % 300:03}"
+        if kind == 0:
+            call("c/exposures 500", "GET", "/exposures?limit=500", "o")
+        elif kind == 1:
+            call("c/summary", "GET", "/summary", "o")
+        elif kind == 2:
+            call("c/scan", "POST", f"/deployments/{d}/scans", "s", scan_body(200))
+        elif kind == 3:
+            call("c/plan", "POST", "/plans", "o", {"day": 200 + i // 1000, "slots": 1000},
+                 expect=(201, 409))
+        elif kind == 4:
+            call("c/release", "POST", "/releases", "f",
+                 {"package": "extra", "version": f"1.{i}.0", "day": 200}, expect=(201, 409))
+        elif kind == 5:
+            call("c/get deployment", "GET", f"/deployments/{d}", "o")
+        elif kind == 6:
+            call("c/health", "GET", "/health")
+        elif kind == 7:
+            call("c/change", "POST", f"/deployments/{d}/changes", "o",
+                 {"day": 200, "criticality": 2})
+        elif kind == 8:
+            call("c/team exposures", "GET", "/exposures?limit=500", "tok19")
+        else:
+            call("c/advisory", "GET", "/advisories/A0002", "o")
+
+    with ThreadPoolExecutor(50) as pool:
+        list(pool.map(mixed, range(1000)))
+    for i, kind in enumerate(("c50/plan-distinct-days",)):
+        with ThreadPoolExecutor(50) as pool:
+            list(pool.map(lambda n: call(kind, "POST", "/plans", "o",
+                                         {"day": 300 + n, "slots": 36}, expect=(201, 409)),
+                          range(50)))
+    with ThreadPoolExecutor(50) as pool:
+        list(pool.map(lambda n: call("c50/exposures 500", "GET", "/exposures?limit=500", "o"),
+                      range(50)))
+    for _ in range(3):
+        _, data = call("export", "GET", "/_test/export")
+    call("reset", "POST", "/_test/reset", body=body)
+    call("import", "POST", "/_test/import", data=data)
+
+    print("load:", os.getloadavg())
+    print(f"{'kind':26}{'n':>6}{'med':>8}{'p95':>8}{'max':>8}")
+    failed = []
+    for kind, ts in sorted(TIMES.items()):
+        ts.sort()
+        p95 = ts[min(len(ts) - 1, int(len(ts) * 0.95))]
+        limit = 10 if kind in ("reset", "import") else 1
+        mark = ""
+        if ts[-1] > 0.7 * limit:
+            mark = "  FAIL"
+            failed.append(kind)
+        print(f"{kind:26}{len(ts):6}{statistics.median(ts):8.3f}{p95:8.3f}{ts[-1]:8.3f}{mark}")
+    print("unexpected statuses:", len(STATUS_BAD), STATUS_BAD[:5])
+    print("ROW 10:", "FAIL " + ", ".join(failed) if failed or STATUS_BAD else "PASS")
+    return 1 if failed or STATUS_BAD else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

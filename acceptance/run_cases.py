@@ -1,0 +1,33 @@
+"""Run the functional, state and concurrency cases: BASE_URL=... CONTAINER=... python3.12 run_cases.py
+Optional arguments filter case names."""
+import sys
+import traceback
+
+import cases_api  # noqa: F401
+import cases_state  # noqa: F401
+from lib import CASES, Fail
+
+
+def main():
+    wanted = sys.argv[1:]
+    failed = 0
+    for rows, name, fn in CASES:
+        if wanted and not any(x in name for x in wanted):
+            continue
+        label = ",".join(map(str, rows))
+        try:
+            fn()
+            print(f"PASS rows {label:20} {name}", flush=True)
+        except Fail as error:
+            failed += 1
+            print(f"FAIL rows {label:20} {name}: {error}"[:900], flush=True)
+        except Exception as error:
+            failed += 1
+            print(f"ERR  rows {label:20} {name}: {type(error).__name__} {error}"[:900], flush=True)
+            traceback.print_exc(limit=-3)
+    print(f"{failed} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
