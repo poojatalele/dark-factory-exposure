@@ -10,6 +10,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SEED = {
@@ -90,6 +91,18 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(plan["plan"]["upgrades"],
                          [{"deployment_id": "d1", "package": "libz", "version": "1.2.0"}])
         self.assertEqual(self.call("GET", "/summary", "ops")[1]["risk"], 1125)
+
+    def test_burst_of_plans_still_closes_exposures(self):
+        self.expose()
+        with ThreadPoolExecutor(20) as pool:
+            answers = list(pool.map(
+                lambda n: self.call("POST", "/plans", "ops", {"day": 10 + n, "slots": 5}, f"b{n}"),
+                range(20)))
+        for status, body in answers:
+            if status == 201:
+                self.assertEqual(len(body["plan"]["upgrades"]), 1)
+            else:
+                self.assertEqual(body["error"]["code"], "stale_time")
 
     def test_order_of_checks(self):
         body = {"day": 0, "slots": 1}

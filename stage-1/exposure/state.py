@@ -51,6 +51,7 @@ class State:
             self._by_package.setdefault(advisory["package"], {})[advisory["advisory_id"]] = advisory
         self._dirty = set()
         self._summary = None
+        self._snapshot = None
 
     def _tables(self) -> dict:
         return {"team": self.teams, "deployment": self.deployments, "token": self.tokens,
@@ -75,6 +76,8 @@ class State:
     def _touch(self, kind: str, key: str) -> None:
         self._dirty.add((kind, key))
         self._summary = None
+        if kind in ("deployment", "release", "advisory"):
+            self._snapshot = None
 
     # Changes
 
@@ -206,7 +209,12 @@ class State:
         return self._summary
 
     def snapshot(self) -> Snapshot:
-        """What the planner sees."""
+        """What the planner sees; kept until the fleet or the feed changes."""
+        if self._snapshot is None:
+            self._snapshot = self._build_snapshot()
+        return self._snapshot
+
+    def _build_snapshot(self) -> Snapshot:
         deployments = [
             Deployment(
                 deployment_id=deployment_id,

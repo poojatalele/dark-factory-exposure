@@ -6,6 +6,7 @@ consistent fleet, and a change is on disk before its response is returned.
 """
 import hashlib
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -14,6 +15,10 @@ from .errors import ApiError, conflict, invalid, not_found
 from .jsonutil import canonical, parse
 from .state import State
 from .transfer import export_document, import_document
+
+# More plan requests than this at once, and the planner could not serve the
+# last of them in time.
+_PLAN_QUEUE_LIMIT = 4
 
 
 @dataclass
@@ -39,6 +44,8 @@ class App:
         self._storage = storage
         self._lock = threading.Lock()
         self._state = State(storage.records())
+        self._plans_in_flight = 0
+        self._count_lock = threading.Lock()
         feed, scanner, ops = ("feed",), ("scanner",), ("ops",)
         readers = ("team", "ops")
         self._routes = [
@@ -82,6 +89,22 @@ class App:
         if (method, segments) == ("POST", ("_test", "import")):
             return self._import(request)
         route = self._route(method, segments)
+        if route.action is commands.make_plan:
+            with self._counted_plan():
+                return self._serve(route, request, url, segments)
+        return self._serve(route, request, url, segments)
+
+    @contextmanager
+    def _counted_plan(self):
+        with self._count_lock:
+            self._plans_in_flight += 1
+        try:
+            yield
+        finally:
+            with self._count_lock:
+                self._plans_in_flight -= 1
+
+    def _serve(self, route: Route, request: Request, url, segments: tuple):
         with self._lock:
             caller = self._authenticate(request)
             kind = "team" if caller.startswith("team:") else caller
@@ -143,7 +166,10 @@ class App:
         try:
             if body["day"] < self._state.highest_day:
                 raise conflict("stale_time")
-            status, response = route.action(self._state, body, item)
+            action = route.action
+            if action is commands.make_plan and self._plans_in_flight > _PLAN_QUEUE_LIMIT:
+                action = commands.make_burst_plan
+            status, response = action(self._state, body, item)
             self._state.accept_day(body["day"])
         except ApiError as error:
             status, response = error.status, error.body()

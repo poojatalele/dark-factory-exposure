@@ -3,7 +3,10 @@
 A handler runs after the body, the repeated key and stale_time have passed. It
 raises before changing anything, or changes the state and returns (status, body).
 """
+from functools import partial
+
 from . import validation
+from .burst import quick_plan
 from .errors import conflict, not_found
 from .planner import plan as choose_upgrades
 
@@ -57,13 +60,16 @@ def give_token(state, body, _ids):
     return 200, {"token": {**holder, "day": body["day"]}}
 
 
-def make_plan(state, body, _ids):
+def make_plan(state, body, _ids, choose=choose_upgrades):
     day, slots = body["day"], body["slots"]
     if str(day) in state.plans:
         raise conflict("already_planned")
     upgrades = [
         {"deployment_id": deployment_id, "package": package,
          "version": validation.version_text(version)}
-        for deployment_id, package, version in choose_upgrades(state.snapshot(), day, slots)]
+        for deployment_id, package, version in choose(state.snapshot(), day, slots)]
     state.add_plan(day, upgrades)
     return 201, {"plan": {"day": day, "slots": slots, "upgrades": upgrades}}
+
+
+make_burst_plan = partial(make_plan, choose=quick_plan)
