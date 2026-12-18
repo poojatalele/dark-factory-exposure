@@ -595,13 +595,16 @@
   };
 
   let hasOpened = false;
+  let isLoading = false;
   let requestSeq = 0;
 
   function setBusy(busy) {
-    openBtn.disabled = busy;
-    refreshBtn.disabled = busy;
-    ecoSelect.disabled = busy;
-    fleetPanel.setAttribute("aria-busy", busy ? "true" : "false");
+    isLoading = busy;
+    const flag = busy ? "true" : "false";
+    fleetPanel.setAttribute("aria-busy", flag);
+    openBtn.setAttribute("aria-busy", flag);
+    refreshBtn.setAttribute("aria-busy", flag);
+    ecoSelect.setAttribute("aria-busy", flag);
     if (busy) {
       statusPill.textContent = "Loading fleet...";
     }
@@ -633,7 +636,7 @@
         : "";
       return {
         badge: "Access denied",
-        message: "Access denied: a valid operations token is required to view the fleet" + detail + ".",
+        message: "This token is not the operations token — access denied" + detail + ".",
       };
     }
     if (typeof status === "number") {
@@ -811,10 +814,12 @@
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (isLoading) return;
     loadFleet();
   });
 
   refreshBtn.addEventListener("click", () => {
+    if (isLoading) return;
     loadFleet();
   });
 
