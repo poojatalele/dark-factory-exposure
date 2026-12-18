@@ -125,20 +125,51 @@ def _range(value, ecosystem_name: str) -> dict:
     return bounds
 
 
+def _ranges(value, ecosystem_name: str) -> list:
+    return [_range(entry, ecosystem_name) for entry in items(value, 1, 10)]
+
+
 def advisory(value) -> dict:
     body = fields(value, ("advisory_id", "package", "ranges", "severity", "likelihood", "day"),
                   ("ecosystem",))
     named = package(body)
     return {"advisory_id": identifier(body["advisory_id"]), **named,
-            "ranges": [_range(entry, named["ecosystem"])
-                       for entry in items(body["ranges"], 1, 10)],
+            "ranges": _ranges(body["ranges"], named["ecosystem"]),
             "severity": integer(body["severity"], 0, 100),
             "likelihood": integer(body["likelihood"], 0, 1000),
             "day": day_of(body)}
 
 
 def exploited(value) -> dict:
+    body = fields(value, ("day",), ("since",))
+    checked = {"day": day_of(body)}
+    if "since" in body:
+        checked["since"] = integer(body["since"], 0, checked["day"])
+    return checked
+
+
+def amendment(value, ecosystem_name: str) -> dict:
+    body = fields(value, ("day",), ("ranges", "severity"))
+    if len(body) == 1:
+        raise invalid("an amendment needs ranges or severity")
+    checked = {"day": day_of(body)}
+    if "ranges" in body:
+        checked["ranges"] = _ranges(body["ranges"], ecosystem_name)
+    if "severity" in body:
+        checked["severity"] = integer(body["severity"], 0, 100)
+    return checked
+
+
+def withdrawal(value) -> dict:
     return {"day": day_of(fields(value, ("day",)))}
+
+
+def acceptance(value) -> dict:
+    body = fields(value, ("deployment_id", "advisory_id", "until", "day"))
+    day = day_of(body)
+    return {"deployment_id": identifier(body["deployment_id"]),
+            "advisory_id": identifier(body["advisory_id"]),
+            "until": integer(body["until"], day), "day": day}
 
 
 def scan(value) -> dict:
@@ -221,5 +252,5 @@ def reset(value) -> dict:
             "team_id": entry["team_id"],
             "criticality": integer(entry["criticality"], 1, 5),
             "windows": windows(entry["windows"]),
-            "packages": {}, "last_scan_day": None, "exposures": {}, "freezes": []}
+            "packages": {}, "last_scan_day": None, "freezes": []}
     return {"teams": teams, "deployments": deployments, "tokens": tokens}

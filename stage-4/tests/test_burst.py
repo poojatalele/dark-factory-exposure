@@ -24,21 +24,22 @@ def fleet(vulnerable_from: int, size: int = 100) -> Snapshot:
 
 
 def burst_plan(snapshot, day, slots):
-    return BurstPlanner().quick_plan(snapshot, day, slots)
+    return BurstPlanner().quick_plan(snapshot, snapshot, day, slots)
 
 
 class BurstPlanTest(unittest.TestCase):
     def test_reuses_a_plan_only_for_the_same_fleet_and_deployments(self):
         planner, snapshot = BurstPlanner(), fleet(0)
-        first = planner.quick_plan(snapshot, DAY, 36)
-        self.assertIs(planner.quick_plan(snapshot, DAY + 7, 36), first)
-        self.assertEqual(planner.quick_plan(snapshot, DAY + 1, 36), [])
-        self.assertEqual(len(planner.quick_plan(fleet(90), DAY, 36)), 10)
+        first = planner.quick_plan(snapshot, snapshot, DAY, 36)
+        self.assertIs(planner.quick_plan(snapshot, snapshot, DAY + 7, 36), first)
+        self.assertEqual(planner.quick_plan(snapshot, snapshot, DAY + 1, 36), [])
+        other = fleet(90)
+        self.assertEqual(len(planner.quick_plan(other, other, DAY, 36)), 10)
 
     def test_a_full_plan_serves_the_burst_that_follows(self):
         planner, snapshot = BurstPlanner(), fleet(0)
-        first = planner.full_plan(snapshot, DAY, 36)
-        self.assertIs(planner.quick_plan(snapshot, DAY + 7, 36), first)
+        first = planner.full_plan(snapshot, snapshot, DAY, 36)
+        self.assertIs(planner.quick_plan(snapshot, snapshot, DAY + 7, 36), first)
 
     def test_fills_the_slots(self):
         self.assertEqual(len(burst_plan(fleet(0), DAY, 36)), 36)

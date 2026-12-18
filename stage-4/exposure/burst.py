@@ -16,32 +16,36 @@ _SLOTS_PER_DEPLOYMENT = 16  # a generous guess, so that the first try often fill
 
 class BurstPlanner:
     def __init__(self):
-        self._snapshot = None
-        self._made = {}  # (eligible ids, slots) -> upgrades, for that snapshot
+        self._fleet = None
+        self._made = {}  # (eligible ids and their acceptances, slots) -> upgrades
 
-    def full_plan(self, snapshot: Snapshot, day: int, slots: int) -> list:
-        """The planner's own plan, kept for a burst that may follow."""
-        _, key = self._eligible(snapshot, day, slots)
+    def full_plan(self, fleet: Snapshot, snapshot: Snapshot, day: int, slots: int) -> list:
+        """The planner's own plan, kept for a burst that may follow.
+
+        `fleet` identifies the fleet and feed; `snapshot` is it as planned on `day`.
+        """
+        _, key = self._eligible(fleet, snapshot, day, slots)
         self._made[key] = plan(snapshot, day, slots)
         return self._made[key]
 
-    def quick_plan(self, snapshot: Snapshot, day: int, slots: int) -> list:
+    def quick_plan(self, fleet: Snapshot, snapshot: Snapshot, day: int, slots: int) -> list:
         """A plan obeying the same rules, perhaps ranked for another day."""
-        eligible, key = self._eligible(snapshot, day, slots)
+        eligible, key = self._eligible(fleet, snapshot, day, slots)
         if key not in self._made:
             self._made[key] = self._make(snapshot, eligible, day, slots)
         return self._made[key]
 
-    def _eligible(self, snapshot: Snapshot, day: int, slots: int):
+    def _eligible(self, fleet: Snapshot, snapshot: Snapshot, day: int, slots: int):
         """The deployments a plan may upgrade, most critical first, and the cache key."""
-        if snapshot is not self._snapshot:
-            self._snapshot, self._made = snapshot, {}
+        if fleet is not self._fleet:
+            self._fleet, self._made = fleet, {}
         eligible = sorted(
             (d for d in snapshot.deployments
              if d.fix_by and day % 7 in d.windows
              and not any(start <= day <= until for start, until in d.frozen)),
             key=lambda d: (-d.criticality, d.deployment_id))
-        return eligible, (tuple(d.deployment_id for d in eligible), slots)
+        key = tuple((d.deployment_id, frozenset(d.accepted)) for d in eligible)
+        return eligible, (key, slots)
 
     @staticmethod
     def _make(snapshot: Snapshot, eligible: list, day: int, slots: int) -> list:

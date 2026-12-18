@@ -38,6 +38,7 @@ class Route:
     action: object
     ids: str = None       # what the action is given: the path id's table, or "caller"
     shape: object = None  # body validator of a state-changing request
+    of_ecosystem: bool = False  # the validator also takes the path advisory's ecosystem
 
 
 class App:
@@ -56,7 +57,13 @@ class App:
             Route("POST", ("advisories",), feed, commands.publish, shape=validation.advisory),
             Route("POST", ("advisories", None, "exploited"), feed, commands.exploited,
                   ids="advisory", shape=validation.exploited),
+            Route("POST", ("advisories", None, "amendments"), feed, commands.amend,
+                  ids="advisory", shape=validation.amendment, of_ecosystem=True),
+            Route("POST", ("advisories", None, "withdrawal"), feed, commands.withdraw,
+                  ids="advisory", shape=validation.withdrawal),
             Route("GET", ("advisories", None), ops, self._advisory, ids="advisory"),
+            Route("POST", ("acceptances",), readers, commands.accept, ids="caller",
+                  shape=validation.acceptance),
             Route("POST", ("yanks",), feed, commands.yank, shape=validation.yank),
             Route("POST", ("freezes",), readers, commands.freeze, ids="caller",
                   shape=validation.freeze),
@@ -168,7 +175,10 @@ class App:
 
     def _change(self, route: Route, request: Request, path: str, caller: str, item):
         parsed = parse(request.body)
-        body = route.shape(parsed)
+        if route.of_ecosystem:
+            body = route.shape(parsed, self._state.advisories[item]["ecosystem"])
+        else:
+            body = route.shape(parsed)
         key = request.headers.get("idempotency-key", "")
         if not 1 <= len(key) <= 200:
             raise invalid("Idempotency-Key of 1 to 200 characters is required")
@@ -178,7 +188,9 @@ class App:
         if stored is not None:
             return self._replay(stored, fingerprint)
         try:
-            if body["day"] < self._state.highest_day:
+            earliest = (self._state.earliest_scan_day() if route.action is commands.scan
+                        else self._state.highest_day)
+            if body["day"] < earliest:
                 raise conflict("stale_time")
             action = route.action
             if action is commands.make_plan and self._plan_burst:
@@ -211,23 +223,35 @@ class App:
         return 200, {"deployment": self._state.deployment_view(deployment_id, self._as_of(query))}
 
     def _summary(self, _caller, _item, query):
-        return 200, self._state.summary(self._as_of(query))
+        return 200, self._state.summary(*self._moment_read(query))
 
     def _as_of(self, query):
         """The earlier day asked for, or None."""
         if "as_of" not in query:
             return None
-        text = query["as_of"][0]
-        refusal = invalid("as_of is a day from the first recorded one to the highest accepted")
-        if not (text.isascii() and text.isdigit()):
-            raise refusal
+        return self._day(query["as_of"][0], self._state.floor,
+                         "as_of is a day from the first recorded one to the highest accepted")
+
+    def _moment_read(self, query):
+        """(as_of, known) as asked for; each None when absent."""
+        as_of = self._as_of(query)
+        if "known" not in query:
+            return as_of, None
+        earliest = None if as_of is None else max(as_of, self._state.known_floor)
+        known = self._day(query["known"][0], earliest,
+                          "known is a day from as_of to the highest accepted, with as_of")
+        return as_of, known
+
+    def _day(self, text: str, earliest, what: str) -> int:
+        """A day from `earliest` (None: there is none) to the highest accepted."""
         try:
-            day = int(text)
+            if text.isascii() and text.isdigit() and earliest is not None:
+                day = int(text)
+                if earliest <= day <= self._state.highest_day:
+                    return day
         except ValueError:  # more digits than Python converts
-            raise refusal from None
-        if not self._state.floor <= day <= self._state.highest_day:
-            raise refusal
-        return day
+            pass
+        raise invalid(what)
 
     def _exposures(self, caller, _item, query):
         deployment_id = query.get("deployment_id", [None])[0]
@@ -249,7 +273,7 @@ class App:
                 raise invalid("after is <deployment_id>/<advisory_id>")
         team_id = caller[len("team:"):] if caller.startswith("team:") else None
         found, more = self._state.exposures(team_id, deployment_id, ecosystem, after, limit,
-                                            self._as_of(query))
+                                            *self._moment_read(query))
         return 200, {"exposures": found, "has_more": more}
 
     # Test endpoints
@@ -257,19 +281,11 @@ class App:
     def _reset(self, request: Request):
         seed = validation.reset(parse(request.body))
         state = State()
-        state.teams = seed["teams"]
-        state.deployments.update(seed["deployments"])
-        state.tokens = {secret: {"caller": caller, "current": True}
-                        for secret, caller in seed["tokens"].items()}
-        state.deployment_ids = sorted(state.deployments)
-        state.adopt()
+        state.seed(seed["teams"], seed["deployments"], seed["tokens"])
         return self._replace(list(state.records()))
 
     def _import(self, request: Request):
-        records, from_earlier_stage = import_document(parse(request.body))
-        if from_earlier_stage:
-            records += State(records).adopt()
-        return self._replace(records)
+        return self._replace(import_document(parse(request.body)))
 
     def _replace(self, records: list):
         with self._lock:

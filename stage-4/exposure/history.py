@@ -1,52 +1,117 @@
-"""What each deployment looked like at the end of earlier days.
+"""What happened to one deployment: its scans, profiles and exposures.
 
-One entry per deployment and day on which its scan, criticality or windows
-changed: its state at the end of that day, and the exposures that closed on it.
-Open exposures need no entry: one that was open at the end of a day is either
-still open now or among those closed after that day.
+An exposure is a span `[advisory_id, opened_day, end_day, known_from, known_to]`:
+it holds from `opened_day` until the request on `end_day` that stopped it
+(`None` while it holds). A late scan rewrites earlier days; the spans it
+replaces are kept, marked with `known_to`, so that a read can still see what was
+known before. `known_from` and `known_to` are the highest accepted day at the
+time the span was made and replaced.
+
+Spans, scans and profiles are the stored documents themselves.
 """
 from bisect import bisect_right, insort
 
-_STATE = ("criticality", "windows", "packages", "last_scan_day")
-BEFORE_ALL_DAYS = -1
+ADVISORY, OPENED, END, KNOWN_FROM, KNOWN_TO = range(5)
+BEFORE_ALL_DAYS = -1  # the day of the profile a deployment starts with
 
 
-class History:
+def moment(scan: dict) -> tuple:
+    """Scans are ordered by day, then by acceptance."""
+    return scan["day"], scan["seq"]
+
+
+class Timeline:
     def __init__(self):
-        self.entries = {}   # "deployment_id/day" -> entry, as stored
-        self._days = {}     # deployment_id -> days with an entry, ascending
+        self.scans = []     # by moment
+        self.profiles = []  # {"day", "criticality", "windows"}, by day
+        self.open = {}      # advisory_id -> span holding now
+        self._closed = []   # ended spans, by end day
+        self._replaced = []
 
-    def index(self) -> None:
-        """Rebuild the day lists after `entries` has been loaded."""
-        for key in self.entries:
-            deployment_id, _, day = key.rpartition("/")
-            self._days.setdefault(deployment_id, []).append(int(day))
-        for days in self._days.values():
-            days.sort()
+    def add_scan(self, scan: dict) -> None:
+        insort(self.scans, scan, key=moment)
 
-    def knows(self, deployment_id: str) -> bool:
-        return deployment_id in self._days
+    def add_profile(self, profile: dict) -> None:
+        if self.profiles and self.profiles[-1]["day"] == profile["day"]:
+            self.profiles[-1] = profile
+        else:
+            self.profiles.append(profile)
 
-    def record(self, deployment_id: str, day: int, deployment: dict, closed=()) -> str:
-        """Note the deployment as it now stands on `day`; returns the entry's key."""
-        key = f"{deployment_id}/{day}"
-        earlier = self.entries.get(key)
-        if earlier is None:
-            insort(self._days.setdefault(deployment_id, []), day)
-        entry = {name: deployment[name] for name in _STATE}
-        entry["closed"] = (earlier["closed"] if earlier else []) + list(closed)
-        self.entries[key] = entry
-        return key
+    def add_span(self, span: list) -> None:
+        if span[KNOWN_TO] is not None:
+            self._replaced.append(span)
+        elif span[END] is None:
+            self.open[span[ADVISORY]] = span
+        else:
+            insort(self._closed, span, key=lambda s: s[END])
 
-    def at(self, deployment_id: str, day: int, open_now: dict):
-        """The entry in force at the end of `day` and {advisory_id: opened_day} then."""
-        days = self._days[deployment_id]
-        position = bisect_right(days, day)
-        opened = {advisory_id: exposure["opened_day"]
-                  for advisory_id, exposure in open_now.items()
-                  if exposure["opened_day"] <= day}
-        for later in days[position:]:
-            for advisory_id, since in self.entries[f"{deployment_id}/{later}"]["closed"]:
-                if since <= day:
-                    opened[advisory_id] = since
-        return self.entries[f"{deployment_id}/{days[position - 1]}"], opened
+    def close(self, advisory_id: str, day: int) -> list:
+        span = self.open.pop(advisory_id)
+        span[END] = day
+        self.add_span(span)
+        return span
+
+    def current_after(self, advisory_id: str, day: int) -> list:
+        """The spans of the advisory, as known now, that had not ended by `day`."""
+        found = [s for s in self._closed_after(day) if s[ADVISORY] == advisory_id]
+        if advisory_id in self.open:
+            found.append(self.open[advisory_id])
+        return found
+
+    def replace(self, span: list, known: int) -> None:
+        """Keep the span only for reads of what was known before day `known`."""
+        if span[END] is None:
+            del self.open[span[ADVISORY]]
+        else:
+            self._closed.remove(span)
+        span[KNOWN_TO] = known
+        self._replaced.append(span)
+
+    def _closed_after(self, day: int) -> list:
+        return self._closed[bisect_right(self._closed, day, key=lambda s: s[END]):]
+
+    def scan_at(self, day: int, known=None, seq=float("inf")):
+        """The last scan up to the moment, as known at the end of day `known`."""
+        position = bisect_right(self.scans, (day, seq), key=moment)
+        while position:
+            position -= 1
+            scan = self.scans[position]
+            if known is None or scan["recorded"] <= known:
+                return scan
+        return None
+
+    def scans_after(self, scan: dict) -> list:
+        return self.scans[bisect_right(self.scans, moment(scan), key=moment):]
+
+    def profile_at(self, day: int) -> dict:
+        return self.profiles[bisect_right(self.profiles, day, key=lambda p: p["day"]) - 1]
+
+    def open_at(self, day: int, known=None) -> dict:
+        """{advisory_id: opened_day} at the end of `day`, as known then or now."""
+        spans = [*self.open.values(), *self._closed_after(day)]
+        if known is not None:
+            spans = [s for s in spans if s[KNOWN_FROM] <= known]
+            spans += [s for s in self._replaced
+                      if s[KNOWN_FROM] <= known < s[KNOWN_TO]
+                      and (s[END] is None or s[END] > day)]
+        return {s[ADVISORY]: s[OPENED] for s in spans if s[OPENED] <= day}
+
+
+def runs(moments, holds, opened) -> list:
+    """The (opened_day, end_day) runs over `moments`, ordered (day, seq, change).
+
+    `change` updates what `holds()` looks at; `opened` is the day since which it
+    already held before the first moment, or None.
+    """
+    found = []
+    for day, _, change in moments:
+        change()
+        if holds():
+            opened = day if opened is None else opened
+        elif opened is not None:
+            if opened < day:
+                found.append((opened, day))
+            opened = None
+    if opened is not None:
+        found.append((opened, None))
+    return found
