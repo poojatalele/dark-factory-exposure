@@ -327,6 +327,7 @@ def _net_bundle_rate(
     day: int,
     gap: int,
     unit_cache: dict[tuple[str, int, int], float] | None = None,
+    accepted: Mapping[str, int] = {},
 ) -> float:
     """Net expected risk rate closed minus any newly opened advisories across `bundle`."""
     total_rate = 0.0
@@ -363,7 +364,8 @@ def _net_bundle_rate(
             opened: list[tuple[Advisory, int]] = []
             for adv in snapshot.advisories.get(p, ()):
                 b_idx = pkg_index.bit_of.get(adv.advisory_id)
-                if b_idx is not None and (newly_opened_mask & (1 << b_idx)):
+                if (b_idx is not None and newly_opened_mask & (1 << b_idx)
+                        and adv.advisory_id not in accepted):
                     sev = adv.severity
                     fb_days = 7 if sev >= 90 else (30 if sev >= 70 else (90 if sev >= 40 else 180))
                     opened.append((adv, day + fb_days))
@@ -459,6 +461,7 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
     env_by_running: dict[tuple[tuple[PackageKey, Version], ...], DepEnv] = {}
     dep_envs: dict[str, DepEnv | None] = {}
     dep_packages: dict[str, Mapping[PackageKey, Version]] = {}
+    dep_accepted: dict[str, Mapping[str, int]] = {}
     dep_by_pkg: dict[str, dict[PackageKey, list[tuple[Advisory, int]]]] = {}
     no_closer: set[tuple[str, PackageKey]] = set()
 
@@ -474,6 +477,7 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
         dep_id = dep.deployment_id
         dep_pkgs = dep.packages
         dep_packages[dep_id] = dep_pkgs
+        dep_accepted[dep_id] = dep.accepted
         env: DepEnv | None = None
         if dep_relevant_pkgs:
             rel_keys = dep_relevant_pkgs & dep_pkgs.keys()
@@ -496,7 +500,8 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
         by_pkg: dict[PackageKey, list[tuple[Advisory, int]]] = {}
         for adv_id, fb in dep.fix_by.items():
             adv = by_id_get(adv_id)
-            if adv is not None and adv.package in dep_pkgs:
+            # An exposure accepted today weighs nothing and rule 4 ignores it.
+            if adv is not None and adv.package in dep_pkgs and adv_id not in dep.accepted:
                 by_pkg.setdefault(adv.package, []).append((adv, fb))
         dep_by_pkg[dep_id] = by_pkg
         seen_dep_bundles: set[tuple] = set()
@@ -579,10 +584,12 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
 
                     if repair_bundle is not None and single_bundle is not None:
                         s_rate = _net_bundle_rate(
-                            dep.criticality, single_bundle, by_pkg, pkg_indices, snapshot, day, gap, rate_cache
+                            dep.criticality, single_bundle, by_pkg, pkg_indices, snapshot, day, gap,
+                            rate_cache, dep.accepted
                         )
                         r_rate = _net_bundle_rate(
-                            dep.criticality, repair_bundle, by_pkg, pkg_indices, snapshot, day, gap, rate_cache
+                            dep.criticality, repair_bundle, by_pkg, pkg_indices, snapshot, day, gap,
+                            rate_cache, dep.accepted
                         )
                         if (r_rate / len(repair_bundle)) > s_rate:
                             bundle = repair_bundle
@@ -593,12 +600,14 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                     elif repair_bundle is not None:
                         bundle = repair_bundle
                         net_rate = _net_bundle_rate(
-                            dep.criticality, bundle, by_pkg, pkg_indices, snapshot, day, gap, rate_cache
+                            dep.criticality, bundle, by_pkg, pkg_indices, snapshot, day, gap,
+                            rate_cache, dep.accepted
                         )
                     elif single_bundle is not None:
                         bundle = single_bundle
                         net_rate = _net_bundle_rate(
-                            dep.criticality, bundle, by_pkg, pkg_indices, snapshot, day, gap, rate_cache
+                            dep.criticality, bundle, by_pkg, pkg_indices, snapshot, day, gap,
+                            rate_cache, dep.accepted
                         )
 
             if bundle is None or net_rate <= 0.0:
@@ -738,6 +747,11 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                         open_mask |= bit
                         if day > fb:
                             overdue_mask |= bit
+                accepted_mask = 0
+                for adv_id in dep_accepted[dep_id]:
+                    b_idx = pkg_index.bit_of.get(adv_id)
+                    if b_idx is not None:
+                        accepted_mask |= 1 << b_idx
                 cur_loss = _mask_loss(open_mask, overdue_mask, pkg_index.adv_base)
                 best_v = None
                 best_loss = cur_loss
@@ -751,7 +765,7 @@ def plan(snapshot: Snapshot, day: int, slots: int) -> list[tuple[str, PackageKey
                     mask = pkg_index.masks[v_idx]
                     if (open_mask & ~mask) == 0:
                         continue
-                    res_loss = _mask_loss(mask, overdue_mask, pkg_index.adv_base)
+                    res_loss = _mask_loss(mask & ~accepted_mask, overdue_mask, pkg_index.adv_base)
                     if res_loss >= best_loss:
                         continue
                     if pkg_has_deps:

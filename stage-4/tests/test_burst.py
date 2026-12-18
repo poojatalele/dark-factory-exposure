@@ -2,6 +2,7 @@
 import os
 import sys
 import unittest
+from dataclasses import replace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -46,6 +47,12 @@ class BurstPlanTest(unittest.TestCase):
 
     def test_reaches_exposed_deployments_late_in_the_order(self):
         self.assertEqual(len(burst_plan(fleet(90), DAY, 36)), 10)
+
+    def test_an_accepted_exposure_takes_no_slot(self):
+        snapshot = fleet(0, size=2)
+        first = replace(snapshot.deployments[0], accepted={"A": 9})
+        found = burst_plan(replace(snapshot, deployments=[first, snapshot.deployments[1]]), DAY, 1)
+        self.assertEqual([deployment for deployment, _, _ in found], ["d001"])
 
     def test_no_slots_and_no_window(self):
         self.assertEqual(burst_plan(fleet(0), DAY, 0), [])
