@@ -37,23 +37,29 @@ def main():
             "ops_token": "o"}
     call("reset", "POST", "/_test/reset", body=body)
     pkgs = [f"p{i:03}" for i in range(100)]
+    # SKEW=n: n packages hold nearly all 3,000 releases and all advisories, everyone runs them
+    hot = int(os.environ.get("SKEW", "0"))
+    per = (3000 - (100 - hot)) // hot if hot else 30
+    releases = [(p, v) for i, p in enumerate(pkgs) for v in range(per if not hot or i < hot else 1)]
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda pv: call("release", "POST", "/releases", "f",
                                       {"package": pv[0], "version": f"1.0.{pv[1]}", "day": 0}),
-                      [(p, v) for v in range(30) for p in pkgs]))
+                      releases))
 
         def adv(i):
             ranges = [{"introduced": None, "fixed": f"1.0.{10 + i % 19}"}] + \
                      [{"introduced": f"1.0.{j}", "fixed": f"1.0.{j + 1}"} for j in range(9)]
             call("advisory", "POST", "/advisories", "f",
-                 {"advisory_id": f"A{i:04}", "package": pkgs[i % 100], "ranges": ranges,
+                 {"advisory_id": f"A{i:04}", "package": pkgs[i % (hot or 100)], "ranges": ranges,
                   "severity": i % 101, "likelihood": i % 1001, "day": 0})
 
         list(pool.map(adv, range(600)))
 
         def scan_body(day):
-            return {"day": day, "packages": [{"package": p, "version": f"1.0.{rng.randrange(8)}"}
-                                             for p in rng.sample(pkgs, 30)]}
+            chosen = pkgs[:hot] + rng.sample(pkgs[hot:], 30 - hot)
+            return {"day": day, "packages": [
+                {"package": p, "version": f"1.0.{rng.randrange(8 if not hot or p in pkgs[:hot] else 1)}"}
+                for p in (chosen if hot else rng.sample(pkgs, 30))]}
 
         list(pool.map(lambda d: call("scan", "POST", f"/deployments/{d['deployment_id']}/scans",
                                      "s", scan_body(0)), deps))

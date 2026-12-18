@@ -6,7 +6,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from lib import (ALL, advisory, all_exposures, case, check, eq, exposures, get, newkey, ok, plan,
+from lib import (ALL, advisory, all_exposures, case, check, check_plan, eq, exposures, get, newkey, ok, plan,
                  post, raw, refused, release, req, reset, scan, world, BASE)
 
 CONTAINER = os.environ.get("CONTAINER")        # docker container name, for the kill cases
@@ -220,3 +220,83 @@ def concurrent_distinct_writes():
     for i, r in enumerate(res):
         again = post("/releases", "feed-tok", {"package": "q", "version": f"1.0.{i}", "day": 100})
         eq(again[0], 409 if r[0] == 201 else 201, f"release {i} effect matches answer")
+
+
+def _plan_world(seed):
+    """Random small world plus what check_plan needs."""
+    import random
+    rng = random.Random(seed)
+    deps = [(f"d{i:02}", "t1", rng.randint(1, 5), sorted(rng.sample(range(7), rng.randint(3, 7))))
+            for i in range(20)]
+    reset(world(deps))
+    releases = {p: {"1.0.0", "1.1.0", "2.0.0", "3.0.0"} for p in "abce"}
+    for p, vs in releases.items():
+        for v in sorted(vs):
+            release(p, v)
+    advisories = {}
+    for i in range(16):
+        hi = rng.choice(["1.1.0", "2.0.0", "3.0.0", "9.0.0"])
+        a = advisory(f"A{i:02}", rng.choice("abce"), [(None, hi)], rng.randint(0, 100))
+        advisories[a["advisory_id"]] = a
+    for d, *_ in deps:
+        scan(d, [(p, rng.choice(["1.0.0", "1.1.0", "2.0.0"])) for p in "abce"])
+    return rng, [d for d, *_ in deps], releases, advisories
+
+
+def _inputs(ids):
+    return {d: ok(get(f"/deployments/{d}"), 200)["deployment"] for d in ids}, all_exposures()
+
+
+@case(3, 4, 5, 12)
+def plan_rules_in_bursts():
+    for seed in range(3):
+        rng, ids, releases, advisories = _plan_world(seed)
+        records, rows = _inputs(ids)
+        slots = [rng.choice([0, 1, 3, 7, 25, 1000]) for _ in range(50)]
+        res = burst(50, lambda i: post("/plans", "ops-tok", {"day": i, "slots": slots[i]}))
+        made = 0
+        for i, (s, j) in enumerate(res):
+            if s == 201:
+                made += 1
+                eq((j["plan"]["day"], j["plan"]["slots"]), (i, slots[i]), "echo")
+                check_plan(j["plan"]["upgrades"], slots[i], i, records, advisories, releases, rows)
+            else:
+                eq(j["error"]["code"], "stale_time", "burst refusal")
+        check(made, "no plan made")
+
+
+@case(3, 5, 47)
+def plans_follow_every_state_change():
+    rng, ids, releases, advisories = _plan_world(7)
+    day = 0
+
+    def verify(what):
+        nonlocal day
+        day += 1
+        records, rows = _inputs(ids)
+        try:
+            check_plan(plan(day, 1000)["upgrades"], 1000, day, records, advisories, releases, rows)
+        except AssertionError as error:
+            check(False, f"after {what}: {error}")
+
+    verify("setup")
+    release("a", "9.0.0", day)
+    releases["a"].add("9.0.0")
+    verify("release")
+    a = advisory("Z1", "b", [("2.0.0", "9.0.0")], 99, day=day)
+    advisories["Z1"] = a
+    verify("advisory")
+    for d in ids[:5]:
+        scan(d, [("a", "1.0.0"), ("b", "3.0.0")], day)
+    verify("scan")
+    for d in ids[:5]:
+        ok(post(f"/deployments/{d}/changes", "ops-tok",
+                {"day": day, "windows": ALL, "criticality": 5}), 200)
+    verify("change")
+    release("b", "9.0.0", day)
+    releases["b"].add("9.0.0")
+    verify("second release")
+    data = export()
+    reset()
+    eq(imp(data)[0], 204)
+    verify("import")
