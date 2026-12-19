@@ -1,0 +1,15 @@
+{
+  "workspace": "/Users/poojatalele/dark-factory",
+  "sessions": 3,
+  "models": {
+    "claude-sonnet-5-5": {
+      "input": 1690,
+      "cache_write": 2862513,
+      "cache_read": 146122968,
+      "output": 622102,
+      "first": "2026-12-18T15:02:43.982Z",
+      "last": "2026-12-18T23:02:46.067Z",
+      "sessions": 3
+    }
+  }
+}
