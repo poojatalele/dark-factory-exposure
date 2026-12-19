@@ -20,3 +20,14 @@ posted the final report at 00:00 (19 Dec). The run took 7 h 58 min.
 | `usage.json` | Token usage of the Claude Code seats in this run (`harness usage`) |
 
 To run a stage, follow `stage-N/RUN.md` (`docker build` and `docker run` from the stage folder).
+
+## Evidence at a glance
+
+| What | Where |
+|---|---|
+| The dispatch and every handoff | `room.json` (full Band room export, unchanged) |
+| Reviewer out of quota, lead reassigns its fix (23:14) | `ledger/stage-4.md`, `ledger/salvage-s4-planner.patch` |
+| Stage 4 rejected (50 concurrent reads at 1.16 s), then fixed | `acceptance/reports/s4/bbca517/verdict.md` |
+| Final stage 4 acceptance | `acceptance/reports/s4/b2a5330/verdict.md` |
+| Dashboard screenshots and verdict (phone and desktop) | `acceptance/reports/s2/` |
+| Token usage of the Claude Code seats | `usage.json` |
