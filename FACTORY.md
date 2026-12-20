@@ -57,7 +57,9 @@ The lead reviews whatever the reviewer builds.
 ## Measured cost and time (judged run)
 
 - Delivery time: 16:02 (18 Dec) → 00:00 (19 Dec) CET, 7 h 58 min for stages 1 to 4.
-  Stage 1 closed 17:08, stage 2 21:13, stage 3 22:33, stage 4 00:00.
+  Stage 1 closed 17:08, stage 2 21:13, stage 3 22:33, stage 4 00:00. The laptop slept from about
+  17:30 to 21:08 during stage 2 (the lead's final report records it), so about 3.5 h of the 7 h 58 min
+  was the machine asleep, not the agents working.
 - Claude Code seats (`usage.json`, 3 sessions, claude-sonnet-5-5): 622,102 output tokens,
   1,690 uncached input, 146.1 M cache-read and 2.86 M cache-write tokens. Run on a Claude Max
   subscription, no metered API spend.
